@@ -1,0 +1,248 @@
+{
+  "name": "AI: Automated Contract Review & Risk Flagging Pipeline",
+  "nodes": [
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📜 Automated Contract Review & Risk Flagging\n\n**Purpose:** Triggered when a contract PDF is uploaded to Google Drive. Extracts text, uses GPT-4 to review against standard company template, identifies high-risk clauses (unlimited liability, IP assignment, non-competes, termination rights, payment terms), scores overall risk, generates a redline summary for legal team, saves to Notion contract database, and alerts via Slack.\n\n**Trigger:** New PDF in /Contracts/Incoming/ Drive folder\n→ Extract text → AI clause analysis → Risk scoring → Notion save → Legal Slack alert\n\n**Risk Levels:** High (immediate legal review), Medium (standard review), Low (auto-approve template)"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000002",
+      "name": "Sticky Note - Risk Categories",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## ⚖️ Contract Risk Analysis Categories\n\n**Liability:**\n- Unlimited liability cap → HIGH\n- Liability < 1x contract value → MEDIUM\n- Liability = 1-2x contract value → LOW\n\n**IP & Ownership:**\n- All IP assigned to client → HIGH\n- Work-for-hire language → MEDIUM\n- License only (not ownership) → LOW\n\n**Payment Terms:**\n- Net 90+ → HIGH\n- Net 45-60 → MEDIUM\n- Net 30 or less → LOW\n\n**Termination:**\n- For cause only → HIGH risk for us\n- Mutual 30-day notice → LOW\n- Immediate termination clauses → MEDIUM\n\n**Non-Compete:**\n- Broad industry ban → HIGH\n- Client-specific → MEDIUM\n- None → LOW"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000003",
+      "name": "New Contract in Drive",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "triggerOn": "specificFolder",
+        "folderToWatch": {"__rl": true, "mode": "id", "value": "YOUR_CONTRACTS_INCOMING_FOLDER_ID"},
+        "event": "fileCreated",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {"id": "google-drive-main", "name": "Google Drive OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000004",
+      "name": "Validate PDF Contract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const file = $input.first().json;\n\nif (file.mimeType !== 'application/pdf') {\n  throw new Error('Only PDF contracts supported: ' + file.mimeType);\n}\n\nconst contractId = 'CTR-' + Date.now().toString(36).toUpperCase();\n\n// Guess contract type from filename\nconst name = (file.name || '').toLowerCase();\nconst contractType = name.includes('nda') ? 'NDA' :\n  name.includes('msa') ? 'MSA' :\n  name.includes('sow') ? 'SOW' :\n  name.includes('license') ? 'License' :\n  name.includes('employment') ? 'Employment' : 'General';\n\nreturn [{\n  json: {\n    contractId,\n    fileId: file.id,\n    fileName: file.name,\n    contractType,\n    fileSize: file.size,\n    driveLink: file.webViewLink,\n    uploadedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000005",
+      "name": "Download Contract PDF",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {"__rl": true, "mode": "id", "value": "={{$json.fileId}}"},
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {"id": "google-drive-main", "name": "Google Drive OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000006",
+      "name": "Extract PDF Text via Affinda",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.affinda.com/v2/documents",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "Bearer YOUR_AFFINDA_KEY"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "file", "value": "={{$binary.data}}", "parameterType": "formBinaryData", "inputDataFieldName": "data"},
+            {"name": "wait", "value": "true"},
+            {"name": "identifier", "value": "contract"}
+          ]
+        },
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "affinda-api", "name": "Affinda API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000007",
+      "name": "Prepare Contract Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 380],
+      "parameters": {
+        "jsCode": "const contractMeta = $('Validate PDF Contract').first().json;\nconst extractResult = $input.first().json;\n\n// Get text from Affinda or fallback\nconst rawText = extractResult.data?.pages?.map(p => p.text).join('\\n') ||\n  extractResult.data?.rawText ||\n  extractResult.rawText ||\n  'Could not extract text from PDF';\n\n// Truncate to GPT-4 context limit (keep most important parts)\nconst textForAnalysis = rawText.slice(0, 6000);\n\nreturn [{\n  json: {\n    ...contractMeta,\n    contractText: textForAnalysis,\n    fullTextLength: rawText.length,\n    pageCount: extractResult.data?.pages?.length || 1\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000008",
+      "name": "GPT-4 Contract Risk Analysis",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1580, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a senior corporate attorney specializing in B2B SaaS contracts. Analyze contracts for risk from the vendor/service provider perspective. Be precise, cite specific clause language where possible. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Review this {{$json.contractType}} contract and identify risks:\n\n{{$json.contractText}}\n\nAnalyze from vendor/service provider perspective. Return:\n{\n  \"overall_risk_score\": 75,\n  \"risk_level\": \"HIGH|MEDIUM|LOW\",\n  \"red_flags\": [{\"clause\": \"clause name\", \"risk\": \"HIGH|MEDIUM|LOW\", \"issue\": \"what the problem is\", \"suggested_revision\": \"how to fix it\"}],\n  \"favorable_clauses\": [\"good clause 1\"],\n  \"missing_protections\": [\"protection 1\"],\n  \"liability_cap\": \"string\",\n  \"payment_terms\": \"string\",\n  \"ip_ownership\": \"string\",\n  \"termination_rights\": \"string\",\n  \"non_compete_scope\": \"none|narrow|broad\",\n  \"governing_law\": \"string\",\n  \"executive_summary\": \"2 paragraph plain-language summary\",\n  \"recommended_action\": \"approve|negotiate|reject|legal_review\"\n}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.1, "maxTokens": 1500}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000009",
+      "name": "Parse Risk Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 380],
+      "parameters": {
+        "jsCode": "const contractMeta = $('Prepare Contract Text').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet analysis;\ntry {\n  analysis = JSON.parse(aiContent);\n} catch(e) {\n  const stripped = aiContent.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n  try { analysis = JSON.parse(stripped); }\n  catch(e2) { analysis = { overall_risk_score: 50, risk_level: 'MEDIUM', red_flags: [], executive_summary: 'Manual review required', recommended_action: 'legal_review' }; }\n}\n\nconst riskEmoji = { HIGH: 'URGENT', MEDIUM: 'REVIEW', LOW: 'OK' }[analysis.risk_level] || 'REVIEW';\n\nreturn [{\n  json: {\n    ...contractMeta,\n    ...analysis,\n    riskEmoji,\n    redFlagCount: (analysis.red_flags || []).length,\n    analyzedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000010",
+      "name": "Save to Notion Contract DB",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [2020, 280],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_CONTRACT_DB_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Contract", "type": "title", "title": "={{$json.fileName}}"},
+            {"key": "Contract ID", "type": "richText", "textContent": "={{$json.contractId}}"},
+            {"key": "Type", "type": "select", "selectValue": "={{$json.contractType}}"},
+            {"key": "Risk Level", "type": "select", "selectValue": "={{$json.risk_level}}"},
+            {"key": "Risk Score", "type": "number", "numberValue": "={{$json.overall_risk_score}}"},
+            {"key": "Red Flags", "type": "number", "numberValue": "={{$json.redFlagCount}}"},
+            {"key": "Action", "type": "select", "selectValue": "={{$json.recommended_action}}"},
+            {"key": "Drive Link", "type": "url", "urlValue": "={{$json.driveLink}}"},
+            {"key": "Uploaded At", "type": "date", "dateValue": "={{$json.uploadedAt}}"},
+            {"key": "Governing Law", "type": "richText", "textContent": "={{$json.governing_law}}"},
+            {"key": "Liability Cap", "type": "richText", "textContent": "={{$json.liability_cap}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "c9d0e1f2-0029-0029-0029-000000000011",
+      "name": "Slack Legal Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2020, 480],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#legal-review",
+        "text": "=📜 *Contract Review: {{$json.fileName}}*\n\nRisk Level: *[{{$json.riskEmoji}}] {{$json.risk_level}}* (Score: {{$json.overall_risk_score}}/100)\nType: {{$json.contractType}} | Red Flags: {{$json.redFlagCount}}\nRecommendation: {{$json.recommended_action?.toUpperCase()}}\n\n*Executive Summary:*\n{{$json.executive_summary}}\n\n*Top Red Flags:*\n{{($json.red_flags || []).slice(0,3).map(f => '• ' + f.clause + ': ' + f.issue).join('\\n')}}\n\n<{{$json.driveLink}}|View Contract in Drive> | <https://notion.so|View in Notion>",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "New Contract in Drive": {
+      "main": [[{"node": "Validate PDF Contract", "type": "main", "index": 0}]]
+    },
+    "Validate PDF Contract": {
+      "main": [[{"node": "Download Contract PDF", "type": "main", "index": 0}]]
+    },
+    "Download Contract PDF": {
+      "main": [[{"node": "Extract PDF Text via Affinda", "type": "main", "index": 0}]]
+    },
+    "Extract PDF Text via Affinda": {
+      "main": [[{"node": "Prepare Contract Text", "type": "main", "index": 0}]]
+    },
+    "Prepare Contract Text": {
+      "main": [[{"node": "GPT-4 Contract Risk Analysis", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Contract Risk Analysis": {
+      "main": [[{"node": "Parse Risk Report", "type": "main", "index": 0}]]
+    },
+    "Parse Risk Report": {
+      "main": [
+        [
+          {"node": "Save to Notion Contract DB", "type": "main", "index": 0},
+          {"node": "Slack Legal Alert", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ai", "legal", "contracts", "google-drive", "notion", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-29-v1"
+}

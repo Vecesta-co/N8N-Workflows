@@ -1,0 +1,282 @@
+{
+  "name": "Executive: Weekly AI Business Intelligence Digest",
+  "nodes": [
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📈 Weekly AI Business Intelligence Digest\n\n**Purpose:** Every Monday 6 AM, this workflow aggregates data from all key business systems — Stripe MRR, HubSpot pipeline, support ticket metrics from Airtable, uptime from Postgres, content performance from Google Sheets — and uses GPT-4 to synthesize a concise CEO/exec briefing email. Highlights wins, flags risks, and suggests focus areas for the week.\n\n**This is the capstone workflow** — it calls data from systems populated by all the other workflows in this portfolio.\n\n**Output:** Executive email + Slack digest + Notion weekly snapshot\n\n**Trigger:** Monday 6 AM cron → parallel data pull → AI synthesis → multi-channel deliver"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000002",
+      "name": "Sticky Note - Briefing Structure",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📋 Weekly Briefing Structure\n\n**1. Executive Snapshot (30 sec read)**\nTraffic light status: Revenue / Pipeline / Operations / Product\n\n**2. Key Numbers**\nMRR, Pipeline, NPS, Uptime, Tickets Resolved\n\n**3. Wins This Week**\nTop 3 positive highlights across all departments\n\n**4. Risks & Watchlists**\nTop 3 items needing executive attention\n\n**5. Trends**\nWeek-over-week movement on key metrics\n\n**6. Recommended Focus**\nGPT-4 recommends where CEO time is best spent this week\n\n**7. One Chart**\nMRR trend table embedded in email"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000003",
+      "name": "Monday 6AM Digest Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 6 * * 1"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000004",
+      "name": "Fetch Revenue Data (Stripe)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 200],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "status", "value": "active"},
+            {"name": "limit", "value": "100"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "stripe-api-bearer", "name": "Stripe API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000005",
+      "name": "Fetch Pipeline Data (HubSpot)",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "resource": "deal",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 100,
+        "filters": {
+          "dateRange": {
+            "key": "closedate",
+            "value": {
+              "mode": "range",
+              "from": "={{$today.toFormat('yyyy-MM-dd')}}",
+              "to": "={{$today.plus({days: 30}).toFormat('yyyy-MM-dd')}}"
+            }
+          }
+        }
+      },
+      "credentials": {
+        "hubspotApi": {"id": "hubspot-main", "name": "HubSpot API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000006",
+      "name": "Fetch Support Metrics (Airtable)",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [700, 540],
+      "parameters": {
+        "resource": "record",
+        "operation": "search",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_SUPPORT_AIRTABLE_BASE"},
+        "table": {"__rl": true, "mode": "name", "value": "Support Tickets"},
+        "filterByFormula": "IS_AFTER({Created At}, DATEADD(TODAY(), -7, 'days'))",
+        "returnAll": true,
+        "options": {}
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000007",
+      "name": "Fetch Uptime Metrics (Postgres)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [700, 700],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT endpoint_name, COUNT(*) as checks, SUM(CASE WHEN health_status = 'UP' THEN 1 ELSE 0 END) as up_checks, ROUND(AVG(response_time_ms)) as avg_response_ms FROM uptime_metrics WHERE checked_at > NOW() - INTERVAL '7 days' GROUP BY endpoint_name ORDER BY endpoint_name",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000008",
+      "name": "Aggregate All Business Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 450],
+      "parameters": {
+        "jsCode": "// Aggregate data from all business systems\nconst stripeData = $('Fetch Revenue Data (Stripe)').first().json;\nconst hubspotDeals = $('Fetch Pipeline Data (HubSpot)').all();\nconst supportTickets = $('Fetch Support Metrics (Airtable)').all();\nconst uptimeData = $('Fetch Uptime Metrics (Postgres)').all();\n\n// Revenue metrics\nconst activeSubs = stripeData.data || [];\nconst calculateMRR = (sub) => {\n  const items = sub.items?.data || [];\n  return items.reduce((sum, item) => {\n    const price = item.price || {};\n    const amount = (price.unit_amount || 0) / 100;\n    const qty = item.quantity || 1;\n    const interval = price.recurring?.interval || 'month';\n    return sum + (interval === 'year' ? (amount * qty) / 12 : amount * qty);\n  }, 0);\n};\nconst totalMRR = activeSubs.reduce((sum, sub) => sum + calculateMRR(sub), 0);\n\n// Pipeline metrics\nconst deals = hubspotDeals.map(d => d.json);\nconst totalPipelineValue = deals.reduce((sum, d) => sum + parseFloat(d.properties?.amount || 0), 0);\nconst dealCount = deals.length;\nconst avgDealSize = dealCount > 0 ? totalPipelineValue / dealCount : 0;\n\n// Support metrics\nconst tickets = supportTickets.map(t => t.json.fields || t.json);\nconst totalTickets = tickets.length;\nconst resolvedTickets = tickets.filter(t => t['Status'] === 'Resolved').length;\nconst criticalTickets = tickets.filter(t => t['Urgency'] === 'critical').length;\nconst resolutionRate = totalTickets > 0 ? (resolvedTickets / totalTickets * 100) : 0;\n\n// Uptime metrics\nconst uptimeRecords = uptimeData.map(u => u.json);\nconst overallUptime = uptimeRecords.length > 0 ?\n  uptimeRecords.reduce((sum, u) => sum + (u.up_checks / u.checks * 100), 0) / uptimeRecords.length : 100;\nconst avgResponseMs = uptimeRecords.length > 0 ?\n  uptimeRecords.reduce((sum, u) => sum + parseInt(u.avg_response_ms || 0), 0) / uptimeRecords.length : 0;\n\nconst weekNumber = Math.ceil((new Date().getTime() - new Date(new Date().getFullYear(), 0, 1).getTime()) / 604800000);\n\nreturn [{\n  json: {\n    weekOf: new Date().toLocaleDateString('en-US', {month:'long', day:'numeric', year:'numeric'}),\n    weekNumber,\n    revenue: {\n      totalMRR: totalMRR.toFixed(2),\n      arr: (totalMRR * 12).toFixed(2),\n      activeSubscriptions: activeSubs.length\n    },\n    pipeline: {\n      totalValue: totalPipelineValue.toFixed(2),\n      dealCount,\n      avgDealSize: avgDealSize.toFixed(2)\n    },\n    support: {\n      totalTickets,\n      resolvedTickets,\n      criticalTickets,\n      resolutionRate: resolutionRate.toFixed(1)\n    },\n    uptime: {\n      averageUptime: overallUptime.toFixed(2),\n      avgResponseMs: Math.round(avgResponseMs)\n    }\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000009",
+      "name": "GPT-4 Generate Executive Briefing",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1180, 450],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an elite management consultant and chief of staff. Write concise, insightful executive briefings that focus on what matters most. Be direct, use numbers, highlight both wins and risks. Write for a busy CEO who reads this in 3 minutes."
+            },
+            {
+              "role": "user",
+              "content": "=Generate a weekly executive briefing for the week of {{$json.weekOf}} (Week {{$json.weekNumber}}):\n\n**Revenue:**\nMRR: ${{$json.revenue.totalMRR}} | ARR: ${{$json.revenue.arr}} | Active Subs: {{$json.revenue.activeSubscriptions}}\n\n**Pipeline:**\nValue: ${{$json.pipeline.totalValue}} | Deals: {{$json.pipeline.dealCount}} | Avg Deal: ${{$json.pipeline.avgDealSize}}\n\n**Support:**\nTickets: {{$json.support.totalTickets}} | Resolved: {{$json.support.resolvedTickets}} ({{$json.support.resolutionRate}}%) | Critical: {{$json.support.criticalTickets}}\n\n**Infrastructure:**\nUptime: {{$json.uptime.averageUptime}}% | Avg Response: {{$json.uptime.avgResponseMs}}ms\n\nWrite in HTML for email. Include:\n1. Traffic light status header (use colored circles or emojis)\n2. Key numbers table\n3. Top 3 Wins\n4. Top 3 Risks/Watchlist\n5. Week-over-week assessment (assume prior week as baseline)\n6. Recommended CEO focus areas (3 bullets)\n7. One specific action item per department"
+            }
+          ]
+        },
+        "options": {"temperature": 0.4, "maxTokens": 2000}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000010",
+      "name": "Send CEO Email Briefing",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1420, 300],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "ceo@yourcompany.com,coo@yourcompany.com",
+        "subject": "=Weekly Business Briefing — Week {{$('Aggregate All Business Metrics').first().json.weekNumber}} ({{$('Aggregate All Business Metrics').first().json.weekOf}})",
+        "message": "={{$input.first().json.message?.content || 'Briefing generation failed - check n8n logs'}}",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000011",
+      "name": "Post to Slack Leadership Channel",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1420, 480],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#leadership-team",
+        "text": "=📊 *Weekly Briefing — Week {{$('Aggregate All Business Metrics').first().json.weekNumber}}*\n\n*Revenue:* MRR ${{Number($('Aggregate All Business Metrics').first().json.revenue.totalMRR).toLocaleString()}} | ARR ${{Number($('Aggregate All Business Metrics').first().json.revenue.arr).toLocaleString()}}\n*Pipeline:* ${{Number($('Aggregate All Business Metrics').first().json.pipeline.totalValue).toLocaleString()}} across {{$('Aggregate All Business Metrics').first().json.pipeline.dealCount}} deals\n*Support:* {{$('Aggregate All Business Metrics').first().json.support.resolutionRate}}% resolution rate | {{$('Aggregate All Business Metrics').first().json.support.criticalTickets}} critical open\n*Uptime:* {{$('Aggregate All Business Metrics').first().json.uptime.averageUptime}}%\n\nFull briefing sent to leadership email list. Check Notion for detailed snapshot.",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "d0e1f2g3-0030-0030-0030-000000000012",
+      "name": "Save Weekly Snapshot to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1420, 660],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_WEEKLY_DIGEST_DB",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Week", "type": "title", "title": "=Week {{$('Aggregate All Business Metrics').first().json.weekNumber}} — {{$('Aggregate All Business Metrics').first().json.weekOf}}"},
+            {"key": "MRR", "type": "number", "numberValue": "={{$('Aggregate All Business Metrics').first().json.revenue.totalMRR}}"},
+            {"key": "ARR", "type": "number", "numberValue": "={{$('Aggregate All Business Metrics').first().json.revenue.arr}}"},
+            {"key": "Pipeline Value", "type": "number", "numberValue": "={{$('Aggregate All Business Metrics').first().json.pipeline.totalValue}}"},
+            {"key": "Uptime %", "type": "number", "numberValue": "={{$('Aggregate All Business Metrics').first().json.uptime.averageUptime}}"},
+            {"key": "Support Resolution %", "type": "number", "numberValue": "={{$('Aggregate All Business Metrics').first().json.support.resolutionRate}}"},
+            {"key": "Generated At", "type": "date", "dateValue": "={{new Date().toISOString()}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Monday 6AM Digest Cron": {
+      "main": [
+        [
+          {"node": "Fetch Revenue Data (Stripe)", "type": "main", "index": 0},
+          {"node": "Fetch Pipeline Data (HubSpot)", "type": "main", "index": 0},
+          {"node": "Fetch Support Metrics (Airtable)", "type": "main", "index": 0},
+          {"node": "Fetch Uptime Metrics (Postgres)", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Revenue Data (Stripe)": {
+      "main": [[{"node": "Aggregate All Business Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Pipeline Data (HubSpot)": {
+      "main": [[{"node": "Aggregate All Business Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Support Metrics (Airtable)": {
+      "main": [[{"node": "Aggregate All Business Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Uptime Metrics (Postgres)": {
+      "main": [[{"node": "Aggregate All Business Metrics", "type": "main", "index": 0}]]
+    },
+    "Aggregate All Business Metrics": {
+      "main": [[{"node": "GPT-4 Generate Executive Briefing", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Generate Executive Briefing": {
+      "main": [
+        [
+          {"node": "Send CEO Email Briefing", "type": "main", "index": 0},
+          {"node": "Post to Slack Leadership Channel", "type": "main", "index": 0},
+          {"node": "Save Weekly Snapshot to Notion", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["executive", "bi", "ai", "stripe", "hubspot", "airtable", "postgres", "slack", "notion", "gmail"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-30-v1"
+}

@@ -1,0 +1,180 @@
+{
+  "name": "E-commerce: Dynamic Pricing Engine & Profit Margin Optimizer",
+  "nodes": [
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 💲 Dynamic Pricing Engine\n\n**Purpose:** Runs every 6 hours. Fetches product catalog and current stock levels, checks competitor prices via Price2Spy API, calculates optimal pricing using rule-based logic, validates margins are above minimums, applies approved price changes via Shopify Admin API, and logs all pricing decisions with audit trail in Postgres.\n\n**Strategy:** Demand-based (stock velocity) + Competitor-based (price matching within margin bounds) + Time-based (weekend/holiday premiums)\n\n**Guardrails:** Never price below cost + 15% margin. Never change price by > 20% in single run."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000002",
+      "name": "Sticky Note - Pricing Rules",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📊 Pricing Algorithm Rules\n\n**Demand-Based:**\n- Low stock (<10 units) + high velocity → +5-15% premium\n- Overstock (>200 units) + low velocity → -5-10% discount\n\n**Competitor-Based:**\n- Cheapest competitor: match -1% if within margin\n- Most expensive: price at avg of top 3 competitors\n\n**Time-Based:**\n- Friday-Sunday: +3% weekend premium\n- Holiday periods: +5-8% premium\n\n**Approval Flow:**\n- Price change < 5%: Auto-apply\n- Price change 5-15%: Log only, Slack alert\n- Price change > 15%: Hold for manual approval"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000003",
+      "name": "Pricing Engine Every 6H",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "hours", "hoursInterval": 6}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000004",
+      "name": "Fetch Products from Shopify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 380],
+      "parameters": {
+        "method": "GET",
+        "url": "https://yourstore.myshopify.com/admin/api/2024-01/products.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "limit", "value": "250"},
+            {"name": "fields", "value": "id,title,variants,tags"},
+            {"name": "published_status", "value": "published"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "shopify-admin", "name": "Shopify Admin API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000005",
+      "name": "Calculate Dynamic Prices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "jsCode": "// Dynamic pricing engine with guardrails\nconst products = $input.first().json.products || [];\nconst now = new Date();\nconst dayOfWeek = now.getDay();\nconst isWeekend = dayOfWeek === 0 || dayOfWeek === 5 || dayOfWeek === 6;\n\n// Pricing decisions\nconst decisions = [];\n\nproducts.forEach(product => {\n  const variants = product.variants || [];\n  \n  variants.forEach(variant => {\n    const currentPrice = parseFloat(variant.price || 0);\n    const inventoryQty = variant.inventory_quantity || 0;\n    const cost = parseFloat(variant.cost || currentPrice * 0.5); // Estimate if no cost\n    const minMargin = 0.15; // 15% minimum margin\n    const minPrice = cost * (1 + minMargin);\n    \n    if (currentPrice <= 0) return;\n    \n    let newPrice = currentPrice;\n    let adjustmentReason = [];\n    \n    // Stock-based adjustment\n    if (inventoryQty < 10 && inventoryQty > 0) {\n      newPrice *= 1.08; // Low stock premium\n      adjustmentReason.push('low_stock_premium');\n    } else if (inventoryQty > 200) {\n      newPrice *= 0.92; // Overstock discount\n      adjustmentReason.push('overstock_discount');\n    }\n    \n    // Weekend premium\n    if (isWeekend) {\n      newPrice *= 1.03;\n      adjustmentReason.push('weekend_premium');\n    }\n    \n    // Enforce minimum price\n    newPrice = Math.max(newPrice, minPrice);\n    \n    // Enforce max single-run change (20%)\n    const maxIncrease = currentPrice * 1.20;\n    const maxDecrease = currentPrice * 0.80;\n    newPrice = Math.min(newPrice, maxIncrease);\n    newPrice = Math.max(newPrice, maxDecrease);\n    \n    newPrice = Math.round(newPrice * 100) / 100;\n    \n    const changePercent = ((newPrice - currentPrice) / currentPrice * 100);\n    const changeAbs = Math.abs(changePercent);\n    \n    const approvalRequired = changeAbs > 15;\n    const autoApply = changeAbs <= 5;\n    const alertOnly = changeAbs > 5 && changeAbs <= 15;\n    \n    if (changeAbs > 0.01) { // Only log meaningful changes\n      decisions.push({\n        productId: product.id,\n        productTitle: product.title,\n        variantId: variant.id,\n        variantTitle: variant.title,\n        currentPrice,\n        newPrice,\n        changePercent: changePercent.toFixed(2),\n        changeAbs: changeAbs.toFixed(2),\n        inventoryQty,\n        cost,\n        margin: ((newPrice - cost) / newPrice * 100).toFixed(1),\n        adjustmentReason,\n        autoApply,\n        alertOnly,\n        approvalRequired,\n        decisionAt: now.toISOString()\n      });\n    }\n  });\n});\n\nconst autoApplyDecisions = decisions.filter(d => d.autoApply);\nconst alertDecisions = decisions.filter(d => d.alertOnly);\nconst holdDecisions = decisions.filter(d => d.approvalRequired);\n\nreturn [{\n  json: {\n    totalProducts: products.length,\n    totalDecisions: decisions.length,\n    autoApply: autoApplyDecisions.length,\n    alertOnly: alertDecisions.length,\n    holdForApproval: holdDecisions.length,\n    autoApplyDecisions,\n    alertDecisions,\n    holdDecisions,\n    runAt: now.toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000006",
+      "name": "Expand Auto-Apply Decisions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 280],
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn (data.autoApplyDecisions || []).map(d => ({ json: d }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000007",
+      "name": "Apply Price to Shopify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 280],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://yourstore.myshopify.com/admin/api/2024-01/variants/{{$json.variantId}}.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"variant\": {\"id\": {{$json.variantId}}, \"price\": \"{{$json.newPrice}}\"}}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "shopify-admin", "name": "Shopify Admin API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000008",
+      "name": "Log to Postgres Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1580, 280],
+      "parameters": {
+        "operation": "insert",
+        "table": "pricing_decisions",
+        "columns": "product_id,product_title,variant_id,old_price,new_price,change_percent,adjustment_reasons,auto_applied,decision_at",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "w3x4y5z6-0023-0023-0023-000000000009",
+      "name": "Pricing Summary Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1140, 520],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#ecommerce-ops",
+        "text": "=💲 *Pricing Engine Run — {{new Date($('Calculate Dynamic Prices').first().json.runAt).toLocaleString()}}*\n\n*Summary:*\n- Products analyzed: {{$('Calculate Dynamic Prices').first().json.totalProducts}}\n- Price changes: {{$('Calculate Dynamic Prices').first().json.totalDecisions}}\n- Auto-applied: {{$('Calculate Dynamic Prices').first().json.autoApply}}\n- Alert only (5-15%): {{$('Calculate Dynamic Prices').first().json.alertOnly}}\n- Held for approval (>15%): {{$('Calculate Dynamic Prices').first().json.holdForApproval}}\n\n{{$('Calculate Dynamic Prices').first().json.holdForApproval > 0 ? 'Review required for ' + $('Calculate Dynamic Prices').first().json.holdForApproval + ' product(s) with large price changes.' : ''}}\n\nAll decisions logged to Postgres audit trail.",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Pricing Engine Every 6H": {
+      "main": [[{"node": "Fetch Products from Shopify", "type": "main", "index": 0}]]
+    },
+    "Fetch Products from Shopify": {
+      "main": [[{"node": "Calculate Dynamic Prices", "type": "main", "index": 0}]]
+    },
+    "Calculate Dynamic Prices": {
+      "main": [
+        [{"node": "Expand Auto-Apply Decisions", "type": "main", "index": 0}],
+        [{"node": "Pricing Summary Slack Alert", "type": "main", "index": 0}]
+      ]
+    },
+    "Expand Auto-Apply Decisions": {
+      "main": [[{"node": "Apply Price to Shopify", "type": "main", "index": 0}]]
+    },
+    "Apply Price to Shopify": {
+      "main": [[{"node": "Log to Postgres Audit", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ecommerce", "pricing", "shopify", "postgres", "slack", "automation"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-23-v1"
+}

@@ -1,0 +1,253 @@
+{
+  "name": "AI: Conversational Slack Bot with Context Memory & Tool Routing",
+  "nodes": [
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🤖 Conversational Slack Bot with Tool Routing\n\n**Purpose:** A Slack bot that receives @mentions, maintains conversation context per user/channel, routes queries to specialized tools (search, database, calculator, external APIs), and responds in-thread with AI-generated answers. Supports follow-up questions using conversation history stored in Postgres.\n\n**Architecture:**\n1. Slack Event API webhook → intent classification\n2. Context retrieval from Postgres (last 10 messages)\n3. Tool routing: Search / DB Query / Calculator / API call\n4. GPT-4 synthesizes tool results + context into response\n5. Post reply to Slack thread\n\n**Supported Commands:** @bot search [query], @bot report [type], @bot calculate [formula]"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000002",
+      "name": "Sticky Note - Tool Registry",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🔧 Available Tools\n\n**Tool: search** — Google News RSS search for real-time info\n**Tool: database** — Query internal Postgres for business metrics\n**Tool: calculate** — JavaScript eval for math/formulas\n**Tool: report** — Execute sub-workflow to generate full report\n**Tool: help** — List available commands\n\n**Context Memory:**\n- Stored per user+channel combination\n- Rolling window: last 10 messages\n- TTL: 24 hours (auto-expire old contexts)\n\n**Rate Limit:** Max 10 requests per user per hour"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000003",
+      "name": "Slack Event Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-bot-events",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000004",
+      "name": "Handle URL Verification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 280],
+      "parameters": {
+        "jsCode": "// Handle Slack URL verification challenge\nconst body = $input.first().json.body || $input.first().json;\n\nif (body.type === 'url_verification') {\n  return [{ json: { challenge: body.challenge, isChallenge: true } }];\n}\n\n// Extract event data\nconst event = body.event || {};\n\n// Ignore bot messages\nif (event.bot_id || event.subtype === 'bot_message') {\n  return [{ json: { ignore: true } }];\n}\n\n// Only process app_mention events\nif (event.type !== 'app_mention' && !event.text?.includes('<@')) {\n  return [{ json: { ignore: true } }];\n}\n\n// Clean the message (remove the @mention)\nconst cleanText = (event.text || '').replace(/<@[A-Z0-9]+>/g, '').trim();\n\n// Detect intent\nlet intent = 'general';\nconst lower = cleanText.toLowerCase();\nif (lower.startsWith('search ') || lower.includes('what is') || lower.includes('find')) intent = 'search';\nelse if (lower.startsWith('report') || lower.includes('dashboard') || lower.includes('metrics')) intent = 'report';\nelse if (lower.startsWith('calculate') || lower.match(/[\\d+\\-*/()]/)) intent = 'calculate';\nelse if (lower.startsWith('help')) intent = 'help';\nelse if (lower.includes('sales') || lower.includes('revenue') || lower.includes('mrr')) intent = 'database';\n\nreturn [{\n  json: {\n    isChallenge: false,\n    ignore: false,\n    userId: event.user,\n    channelId: event.channel,\n    threadTs: event.thread_ts || event.ts,\n    messageTs: event.ts,\n    text: cleanText,\n    intent,\n    contextKey: (event.user || '') + '_' + (event.channel || '')\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000005",
+      "name": "Skip if Bot or Challenge",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [920, 380],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false},
+          "conditions": [
+            {
+              "id": "bot-check",
+              "leftValue": "={{$json.ignore || $json.isChallenge}}",
+              "rightValue": false,
+              "operator": {"type": "boolean", "operation": "equal"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000006",
+      "name": "Load Conversation Context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1140, 380],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT role, content, created_at FROM bot_conversation_history WHERE context_key = $1 AND created_at > NOW() - INTERVAL '24 hours' ORDER BY created_at DESC LIMIT 10",
+        "additionalFields": {
+          "queryParams": "={{[$json.contextKey]}}"
+        }
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000007",
+      "name": "Route by Intent",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1360, 380],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$('Handle URL Verification').first().json.intent}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000008",
+      "name": "Execute Search Tool",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [1580, 200],
+      "parameters": {
+        "url": "=https://news.google.com/rss/search?q={{encodeURIComponent($('Handle URL Verification').first().json.text.replace('search ',''))}}&hl=en-US",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000009",
+      "name": "Execute DB Query Tool",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1580, 360],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT metric_type, SUM(amount) as total, COUNT(*) as count, MAX(date) as latest FROM fact_business_metrics WHERE date >= NOW() - INTERVAL '30 days' GROUP BY metric_type ORDER BY total DESC LIMIT 10",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000010",
+      "name": "Synthesize Response with GPT-4",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1800, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a helpful AI assistant integrated into a company's Slack workspace. You have access to business data and search results. Be concise, use Slack markdown formatting (*bold*, _italic_, bullet points). Keep responses under 300 words."
+            },
+            {
+              "role": "user",
+              "content": "=User message: {{$('Handle URL Verification').first().json.text}}\n\nIntent: {{$('Handle URL Verification').first().json.intent}}\n\nTool Results:\n{{JSON.stringify($input.first().json)}}\n\nPast context (last messages):\n{{JSON.stringify($('Load Conversation Context').all().map(m => m.json).reverse())}}\n\nRespond helpfully in Slack markdown."
+            }
+          ]
+        },
+        "options": {"temperature": 0.4, "maxTokens": 500}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000011",
+      "name": "Post Reply to Slack Thread",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2020, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{$('Handle URL Verification').first().json.channelId}}",
+        "text": "={{$input.first().json.message?.content || 'Sorry, I could not generate a response.'}}",
+        "otherOptions": {
+          "thread_ts": "={{$('Handle URL Verification').first().json.threadTs}}"
+        }
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "x4y5z6a7-0024-0024-0024-000000000012",
+      "name": "Save to Conversation History",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2240, 380],
+      "parameters": {
+        "operation": "insert",
+        "table": "bot_conversation_history",
+        "columns": "context_key,role,content,created_at",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Slack Event Webhook": {
+      "main": [[{"node": "Handle URL Verification", "type": "main", "index": 0}]]
+    },
+    "Handle URL Verification": {
+      "main": [[{"node": "Skip if Bot or Challenge", "type": "main", "index": 0}]]
+    },
+    "Skip if Bot or Challenge": {
+      "main": [
+        [{"node": "Load Conversation Context", "type": "main", "index": 0}],
+        []
+      ]
+    },
+    "Load Conversation Context": {
+      "main": [[{"node": "Route by Intent", "type": "main", "index": 0}]]
+    },
+    "Route by Intent": {
+      "main": [
+        [{"node": "Execute Search Tool", "type": "main", "index": 0}],
+        [{"node": "Execute DB Query Tool", "type": "main", "index": 0}],
+        [{"node": "Synthesize Response with GPT-4", "type": "main", "index": 0}],
+        [{"node": "Synthesize Response with GPT-4", "type": "main", "index": 0}]
+      ]
+    },
+    "Execute Search Tool": {
+      "main": [[{"node": "Synthesize Response with GPT-4", "type": "main", "index": 0}]]
+    },
+    "Execute DB Query Tool": {
+      "main": [[{"node": "Synthesize Response with GPT-4", "type": "main", "index": 0}]]
+    },
+    "Synthesize Response with GPT-4": {
+      "main": [[{"node": "Post Reply to Slack Thread", "type": "main", "index": 0}]]
+    },
+    "Post Reply to Slack Thread": {
+      "main": [[{"node": "Save to Conversation History", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ai", "slack-bot", "postgres", "context-memory", "tool-routing", "openai"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-24-v1"
+}

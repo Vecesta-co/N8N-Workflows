@@ -1,0 +1,241 @@
+{
+  "name": "Sales: Win/Loss Analysis & Deal Intelligence Automation",
+  "nodes": [
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🏆 Win/Loss Analysis & Deal Intelligence\n\n**Purpose:** Triggers when a HubSpot deal is marked Won or Lost. Automatically sends a brief win/loss survey to the rep, pulls all deal activity (emails, calls, notes) from HubSpot, uses GPT-4 to analyze the deal journey and identify winning/losing patterns, updates a Notion Win/Loss Intelligence database, and generates weekly trend reports for sales leadership.\n\n**Trigger:** HubSpot deal stage change → Won or Lost → Survey → AI analysis → Notion → Weekly digest\n\n**Intelligence Outputs:** Win rate by segment, top win reasons, top loss reasons, competitive win/loss patterns, deal cycle time analysis"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000002",
+      "name": "Sticky Note - Analysis Framework",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🔍 GPT-4 Win/Loss Analysis Framework\n\n**Win Analysis asks:**\n- What was the deciding factor?\n- Which objections did we overcome?\n- What demo/content resonated most?\n- Champion engagement level?\n- Competitive dynamics?\n\n**Loss Analysis asks:**\n- Primary loss reason (price/product/timing/trust/competition)\n- Which objections were fatal?\n- What could have changed outcome?\n- Competitor advantages cited?\n- Signs we missed in discovery?\n\n**Pattern Detection (across deals):**\n- Win rate by deal size, industry, rep\n- Avg deal cycle for wins vs losses\n- Common objections at each stage\n- Competitive win rates by competitor"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000003",
+      "name": "HubSpot Deal Stage Change",
+      "type": "n8n-nodes-base.hubspotTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "eventsUi": {
+          "eventValues": [
+            {"name": "deal.propertyChange"}
+          ]
+        },
+        "additionalFields": {
+          "propertyName": "dealstage"
+        }
+      },
+      "credentials": {
+        "hubspotDeveloperApi": {"id": "hubspot-dev", "name": "HubSpot Developer API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000004",
+      "name": "Filter Won and Lost Only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const event = $input.first().json;\nconst newStage = event.propertyValue || '';\n\n// HubSpot stage IDs for won/lost (customize for your pipeline)\nconst wonStages = ['closedwon', 'closed_won'];\nconst lostStages = ['closedlost', 'closed_lost'];\n\nconst isWon = wonStages.some(s => newStage.toLowerCase().includes(s));\nconst isLost = lostStages.some(s => newStage.toLowerCase().includes(s));\n\nif (!isWon && !isLost) return []; // Skip other stage changes\n\nreturn [{\n  json: {\n    dealId: event.objectId,\n    outcome: isWon ? 'WON' : 'LOST',\n    stageId: newStage,\n    changedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000005",
+      "name": "Fetch Full Deal Details",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "deal",
+        "operation": "get",
+        "dealId": "={{$json.dealId}}",
+        "additionalFields": {
+          "properties": ["dealname", "amount", "dealstage", "pipeline", "closedate", "createdate", "hubspot_owner_id", "hs_deal_stage_probability", "num_associated_contacts", "num_notes", "hs_sales_email_last_replied", "hs_num_open_deals"]
+        }
+      },
+      "credentials": {
+        "hubspotApi": {"id": "hubspot-main", "name": "HubSpot API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000006",
+      "name": "Fetch Deal Engagements",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 540],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.hubapi.com/crm/v3/objects/deals/{{$('Filter Won and Lost Only').first().json.dealId}}/associations/engagements",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "hubspot-api-key", "name": "HubSpot API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000007",
+      "name": "Build Deal Profile for Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "const outcomeData = $('Filter Won and Lost Only').first().json;\nconst dealData = $('Fetch Full Deal Details').first().json;\nconst engagements = $('Fetch Deal Engagements').first().json;\n\nconst deal = dealData.properties || dealData;\nconst createDate = new Date(deal.createdate || Date.now());\nconst closeDate = new Date(deal.closedate || Date.now());\nconst dealCycleDays = Math.floor((closeDate - createDate) / 86400000);\n\nconst engagementCount = (engagements.results || []).length;\n\nreturn [{\n  json: {\n    ...outcomeData,\n    dealName: deal.dealname,\n    dealAmount: parseFloat(deal.amount || 0),\n    pipeline: deal.pipeline,\n    ownerId: deal.hubspot_owner_id,\n    dealCycleDays,\n    contactCount: deal.num_associated_contacts || 0,\n    noteCount: deal.num_notes || 0,\n    engagementCount,\n    lastEmailReply: deal.hs_sales_email_last_replied,\n    analyzeId: 'WL-' + Date.now().toString(36).toUpperCase()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000008",
+      "name": "GPT-4 Deal Analysis",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a B2B sales strategy expert. Analyze deal outcomes to generate actionable win/loss intelligence. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this {{$json.outcome}} deal:\n\nDeal: {{$json.dealName}}\nAmount: ${{$json.dealAmount}}\nOutcome: {{$json.outcome}}\nDeal Cycle: {{$json.dealCycleDays}} days\nPipeline: {{$json.pipeline}}\nContacts engaged: {{$json.contactCount}}\nNotes/Activities: {{$json.noteCount}} notes, {{$json.engagementCount}} engagements\n\nProvide: {\"primary_reason\": \"one line\", \"contributing_factors\": [\"factor1\", \"factor2\"], \"deal_velocity\": \"fast|normal|slow\", \"engagement_quality\": \"high|medium|low\", \"rep_coaching_note\": \"specific actionable advice\", \"pattern_tags\": [\"price_sensitive\", \"champion_driven\"], \"competitive_intel\": \"string or null\", \"replicable_playbook\": \"what to repeat next time\", \"risk_flags\": [\"what to watch\"]}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 500}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000009",
+      "name": "Build Final Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 380],
+      "parameters": {
+        "jsCode": "const deal = $('Build Deal Profile for Analysis').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet analysis;\ntry {\n  analysis = JSON.parse(aiContent);\n} catch(e) {\n  analysis = { primary_reason: 'Parse error', contributing_factors: [], rep_coaching_note: 'Manual review needed' };\n}\n\nreturn [{ json: { ...deal, ...analysis, analyzedAt: new Date().toISOString() } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000010",
+      "name": "Save to Notion Win-Loss DB",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1800, 280],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_WIN_LOSS_DB_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Deal Name", "type": "title", "title": "={{$json.dealName}}"},
+            {"key": "Outcome", "type": "select", "selectValue": "={{$json.outcome}}"},
+            {"key": "Amount", "type": "number", "numberValue": "={{$json.dealAmount}}"},
+            {"key": "Deal Cycle (Days)", "type": "number", "numberValue": "={{$json.dealCycleDays}}"},
+            {"key": "Primary Reason", "type": "richText", "textContent": "={{$json.primary_reason}}"},
+            {"key": "Pattern Tags", "type": "richText", "textContent": "={{($json.pattern_tags || []).join(', ')}}"},
+            {"key": "Rep Coaching", "type": "richText", "textContent": "={{$json.rep_coaching_note}}"},
+            {"key": "Analyzed At", "type": "date", "dateValue": "={{$json.analyzedAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "b8c9d0e1-0028-0028-0028-000000000011",
+      "name": "Slack Intel to Sales Team",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1800, 480],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#sales-intelligence",
+        "text": "={{$json.outcome === 'WON' ? '🏆' : '📋'}} *Deal {{$json.outcome}}: {{$json.dealName}}* (${{Number($json.dealAmount).toLocaleString()}})\n\n*Primary Reason:* {{$json.primary_reason}}\n*Deal Cycle:* {{$json.dealCycleDays}} days | *Engagement:* {{$json.engagement_quality}}\n*Tags:* {{($json.pattern_tags || []).join(', ')}}\n\n*Rep Coaching:* {{$json.rep_coaching_note}}\n\n{{$json.outcome === 'WON' ? 'Replicate: ' + $json.replicable_playbook : ''}}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "HubSpot Deal Stage Change": {
+      "main": [[{"node": "Filter Won and Lost Only", "type": "main", "index": 0}]]
+    },
+    "Filter Won and Lost Only": {
+      "main": [
+        [
+          {"node": "Fetch Full Deal Details", "type": "main", "index": 0},
+          {"node": "Fetch Deal Engagements", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Full Deal Details": {
+      "main": [[{"node": "Build Deal Profile for Analysis", "type": "main", "index": 0}]]
+    },
+    "Fetch Deal Engagements": {
+      "main": [[{"node": "Build Deal Profile for Analysis", "type": "main", "index": 0}]]
+    },
+    "Build Deal Profile for Analysis": {
+      "main": [[{"node": "GPT-4 Deal Analysis", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Deal Analysis": {
+      "main": [[{"node": "Build Final Record", "type": "main", "index": 0}]]
+    },
+    "Build Final Record": {
+      "main": [
+        [
+          {"node": "Save to Notion Win-Loss DB", "type": "main", "index": 0},
+          {"node": "Slack Intel to Sales Team", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["sales", "win-loss", "hubspot", "ai", "notion", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-28-v1"
+}

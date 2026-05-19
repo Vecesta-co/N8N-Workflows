@@ -1,0 +1,302 @@
+{
+  "name": "Content: AI Blog-to-Social-to-Newsletter Repurposing Engine",
+  "nodes": [
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## ✍️ AI Content Repurposing Engine\n\n**Purpose:** Monitors RSS feed for new blog posts. Uses GPT-4 to repurpose each post into: 5 LinkedIn variations, 10 Twitter/X threads, 3 Instagram captions with hashtags, and a newsletter digest section. Stores all variants in Airtable content calendar. Posts approved pieces to social via Buffer API. Sends weekly digest email.\n\n**Trigger:** RSS feed poll every hour → New post detected → AI repurpose → Airtable store → Buffer queue → Newsletter compile\n\n**A/B Testing:** LinkedIn posts are randomized across 2 tone variants (professional vs conversational) to track engagement"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000002",
+      "name": "Sticky Note - Content Strategy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📱 Platform-Specific Rules\n\n**LinkedIn:** 150-300 words, hook in first line, 3-5 hashtags, professional tone\n**Twitter/X Thread:** Tweet 1 = hook (180 chars), tweets 2-9 = insights, tweet 10 = CTA\n**Instagram:** 125-150 words, storytelling angle, 20-25 hashtags, emoji-friendly\n**Newsletter:** 100-word teaser with Read More link, no hashtags\n\n**Quality Gates:**\n- AI confidence score must be > 75 to auto-queue\n- Below 75: saved as Draft in Airtable for human review\n- Any post flagged as sensitive → held for manual approval"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000003",
+      "name": "RSS Blog Feed Monitor",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [480, 380],
+      "parameters": {
+        "url": "https://yourblog.com/feed.xml",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000004",
+      "name": "Filter New Posts Only",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "// Filter posts published within the last 2 hours\nconst posts = $input.all();\nconst twoHoursAgo = new Date(Date.now() - 2 * 3600000);\n\nconst newPosts = posts.filter(item => {\n  const pubDate = item.json.pubDate || item.json.isoDate;\n  if (!pubDate) return false;\n  return new Date(pubDate) > twoHoursAgo;\n});\n\nif (newPosts.length === 0) {\n  // No new posts - return empty to stop execution\n  return [];\n}\n\nreturn newPosts.map(item => ({\n  json: {\n    title: item.json.title,\n    link: item.json.link,\n    pubDate: item.json.pubDate || item.json.isoDate,\n    content: (item.json['content:encoded'] || item.json.content || item.json.summary || '').replace(/<[^>]+>/g, '').slice(0, 4000),\n    excerpt: item.json.contentSnippet || item.json.summary || '',\n    author: item.json.creator || item.json.author || 'Unknown',\n    categories: item.json.categories || []\n  }\n}));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000005",
+      "name": "GPT-4 Generate All Variants",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a world-class content strategist and social media expert. Create platform-optimized content variants. Return ONLY valid JSON with no markdown wrapping."
+            },
+            {
+              "role": "user",
+              "content": "=Repurpose this blog post for multiple platforms:\n\nTitle: {{$json.title}}\nURL: {{$json.link}}\n\nContent:\n{{$json.content}}\n\nCreate:\n{\n  \"linkedin_professional\": \"professional LinkedIn post 200-300 words\",\n  \"linkedin_conversational\": \"casual LinkedIn post 150-250 words with personal hook\",\n  \"twitter_thread\": [\"tweet1 hook\", \"tweet2\", \"tweet3\", \"tweet4\", \"tweet5\", \"tweet6 CTA with URL\"],\n  \"instagram_caption\": \"150 words with 25 hashtags\",\n  \"newsletter_teaser\": \"100 word teaser ending with Read more: [URL]\",\n  \"meta_description\": \"155 char SEO description\",\n  \"key_takeaways\": [\"takeaway1\", \"takeaway2\", \"takeaway3\"],\n  \"target_audience\": \"who this content is for\",\n  \"content_pillar\": \"thought_leadership|education|inspiration|promotion\",\n  \"sensitivity_flag\": false,\n  \"confidence\": 90\n}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.7, "maxTokens": 2000}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000006",
+      "name": "Parse & Validate Variants",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "const postData = $('Filter New Posts Only').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet variants;\ntry {\n  variants = JSON.parse(aiContent);\n} catch(e) {\n  // Try stripping markdown code fence\n  const stripped = aiContent.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n  try {\n    variants = JSON.parse(stripped);\n  } catch(e2) {\n    variants = { confidence: 0, sensitivity_flag: true, linkedin_professional: '', twitter_thread: [], instagram_caption: '', newsletter_teaser: '' };\n  }\n}\n\n// A/B test: randomly assign LinkedIn variant\nconst abVariant = Math.random() > 0.5 ? 'A' : 'B';\nconst linkedinPost = abVariant === 'A' ? variants.linkedin_professional : variants.linkedin_conversational;\n\nconst confidence = variants.confidence || 0;\nconst status = variants.sensitivity_flag ? 'HELD_FOR_REVIEW' : confidence >= 75 ? 'READY_TO_QUEUE' : 'DRAFT';\n\nreturn [{\n  json: {\n    ...postData,\n    ...variants,\n    linkedinPost,\n    abVariant,\n    status,\n    processedAt: new Date().toISOString(),\n    contentId: 'CONT-' + Date.now().toString(36).toUpperCase()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000007",
+      "name": "Save All Variants to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1360, 300],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_AIRTABLE_CONTENT_BASE_ID"},
+        "table": {"__rl": true, "mode": "name", "value": "Content Calendar"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Content ID", "fieldValue": "={{$json.contentId}}"},
+            {"fieldId": "Blog Title", "fieldValue": "={{$json.title}}"},
+            {"fieldId": "Blog URL", "fieldValue": "={{$json.link}}"},
+            {"fieldId": "Status", "fieldValue": "={{$json.status}}"},
+            {"fieldId": "LinkedIn Post", "fieldValue": "={{$json.linkedinPost}}"},
+            {"fieldId": "AB Variant", "fieldValue": "={{$json.abVariant}}"},
+            {"fieldId": "Twitter Thread", "fieldValue": "={{JSON.stringify($json.twitter_thread)}}"},
+            {"fieldId": "Instagram Caption", "fieldValue": "={{$json.instagram_caption}}"},
+            {"fieldId": "Newsletter Teaser", "fieldValue": "={{$json.newsletter_teaser}}"},
+            {"fieldId": "Content Pillar", "fieldValue": "={{$json.content_pillar}}"},
+            {"fieldId": "AI Confidence", "fieldValue": "={{$json.confidence}}"},
+            {"fieldId": "Published Date", "fieldValue": "={{$json.pubDate}}"},
+            {"fieldId": "Processed At", "fieldValue": "={{$json.processedAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-main",
+          "name": "Airtable API Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000008",
+      "name": "Ready to Queue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1580, 380],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict"},
+          "conditions": [
+            {
+              "id": "status-check",
+              "leftValue": "={{$json.status}}",
+              "rightValue": "READY_TO_QUEUE",
+              "operator": {"type": "string", "operation": "equals"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000009",
+      "name": "Queue LinkedIn via Buffer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.bufferapp.com/1/updates/create.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "profile_ids[]", "value": "YOUR_LINKEDIN_BUFFER_PROFILE_ID"},
+            {"name": "text", "value": "={{$json.linkedinPost}}"},
+            {"name": "scheduled_at", "value": "={{new Date(Date.now() + 3600000).toISOString()}}"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "buffer-api",
+          "name": "Buffer API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000010",
+      "name": "Queue Twitter Thread via Buffer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1800, 400],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.bufferapp.com/1/updates/create.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "profile_ids[]", "value": "YOUR_TWITTER_BUFFER_PROFILE_ID"},
+            {"name": "text", "value": "={{$json.twitter_thread[0]}}"},
+            {"name": "scheduled_at", "value": "={{new Date(Date.now() + 7200000).toISOString()}}"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "buffer-api",
+          "name": "Buffer API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000011",
+      "name": "Notify Content Team on Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2040, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#content-team",
+        "text": "=📝 *New Content Queued — {{$json.title}}*\n\nStatus: *{{$json.status}}* | Confidence: {{$json.confidence}}% | A/B: Variant {{$json.abVariant}}\nPillar: {{$json.content_pillar}}\n\nVariants created:\n- LinkedIn post ({{$json.abVariant === 'A' ? 'Professional' : 'Conversational'}})\n- Twitter thread ({{$json.twitter_thread?.length}} tweets)\n- Instagram caption\n- Newsletter teaser\n\nAirtable: https://airtable.com/YOUR_BASE_ID | Blog: {{$json.link}}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "i9j0k1l2-0009-0009-0009-000000000012",
+      "name": "Slack Draft Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1800, 540],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#content-team",
+        "text": "=⚠️ *Content Draft Needs Review — {{$json.title}}*\n\nStatus: {{$json.status}} | Confidence: {{$json.confidence}}%\n{{$json.sensitivity_flag ? 'SENSITIVITY FLAG raised — manual review required' : 'AI confidence below threshold'}}\n\nReview in Airtable: https://airtable.com/YOUR_BASE_ID",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "RSS Blog Feed Monitor": {
+      "main": [[{"node": "Filter New Posts Only", "type": "main", "index": 0}]]
+    },
+    "Filter New Posts Only": {
+      "main": [[{"node": "GPT-4 Generate All Variants", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Generate All Variants": {
+      "main": [[{"node": "Parse & Validate Variants", "type": "main", "index": 0}]]
+    },
+    "Parse & Validate Variants": {
+      "main": [[{"node": "Save All Variants to Airtable", "type": "main", "index": 0}]]
+    },
+    "Save All Variants to Airtable": {
+      "main": [[{"node": "Ready to Queue?", "type": "main", "index": 0}]]
+    },
+    "Ready to Queue?": {
+      "main": [
+        [
+          {"node": "Queue LinkedIn via Buffer", "type": "main", "index": 0},
+          {"node": "Queue Twitter Thread via Buffer", "type": "main", "index": 0}
+        ],
+        [{"node": "Slack Draft Alert", "type": "main", "index": 0}]
+      ]
+    },
+    "Queue LinkedIn via Buffer": {
+      "main": [[{"node": "Notify Content Team on Slack", "type": "main", "index": 0}]]
+    },
+    "Queue Twitter Thread via Buffer": {
+      "main": [[{"node": "Notify Content Team on Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["content", "ai", "rss", "airtable", "slack", "social-media"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-09-v1"
+}

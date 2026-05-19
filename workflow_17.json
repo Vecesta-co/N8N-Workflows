@@ -1,0 +1,240 @@
+{
+  "name": "Operations: SLA Breach Monitor & Escalation Engine (Sub-Workflow)",
+  "nodes": [
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## ⏱️ SLA Breach Monitor & Escalation Engine\n\n**Purpose:** This is a reusable sub-workflow called by support workflows. Continuously monitors open Trello support cards past their due date. Calculates breach severity (hours overdue), escalates through L1→L2→L3 channels with increasing urgency, updates cards, and logs to compliance audit trail in Postgres.\n\n**Inputs (from parent workflow):**\n- ticketId, boardId, cardId, slaDeadline, customerTier, category\n\n**Escalation Ladder:**\n- 0-30min overdue: L1 Slack DM to assigned agent\n- 30min-2h: L2 Slack channel + agent DM\n- 2h-4h: L3 Manager email + Slack\n- 4h+: Executive escalation + customer proactive update"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000002",
+      "name": "Sticky Note - Compliance Requirement",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📋 Audit Trail Requirements\n\nEvery SLA event logged to Postgres:\n- ticket_id, customer_tier, category\n- sla_deadline_utc, breach_detected_at\n- hours_overdue, escalation_level\n- actions_taken (JSON array)\n- resolved_at (updated on resolution)\n\nRetention: 7 years (SOC2 compliance)\nAccess: Read-only for auditors via separate read replica\n\n**Note:** This workflow runs every 5 minutes via scheduler. The scheduler trigger can also be bypassed by calling this as a sub-workflow with specific ticket data."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000003",
+      "name": "Every 5 Minutes Breach Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "minutes", "minutesInterval": 5}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000004",
+      "name": "Get Overdue Trello Cards",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 380],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.trello.com/1/boards/YOUR_SUPPORT_BOARD_ID/cards",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "key", "value": "YOUR_TRELLO_API_KEY"},
+            {"name": "token", "value": "YOUR_TRELLO_API_TOKEN"},
+            {"name": "filter", "value": "open"},
+            {"name": "fields", "value": "id,name,due,dueComplete,idMembers,labels,desc,url,dateLastActivity"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000005",
+      "name": "Calculate Breach Status",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "jsCode": "// Identify which cards are past SLA\nconst cards = $input.all();\nconst now = new Date();\n\nconst breachedCards = [];\n\ncards.forEach(item => {\n  const card = item.json;\n  if (!card.due || card.dueComplete) return;\n  \n  const due = new Date(card.due);\n  if (due > now) return; // Not yet overdue\n  \n  const minutesOverdue = Math.floor((now - due) / 60000);\n  const hoursOverdue = minutesOverdue / 60;\n  \n  // Parse ticket metadata from card description\n  const descLines = (card.desc || '').split('\\n');\n  const getField = (label) => {\n    const line = descLines.find(l => l.startsWith('**' + label + ':**'));\n    return line ? line.replace('**' + label + ':**', '').trim() : null;\n  };\n  \n  const ticketId = getField('Ticket');\n  const customerTier = getField('Customer Tier') || 'unknown';\n  const category = getField('Category') || 'general';\n  \n  // Determine escalation level\n  let escalationLevel;\n  if (minutesOverdue <= 30) escalationLevel = 'L1';\n  else if (hoursOverdue <= 2) escalationLevel = 'L2';\n  else if (hoursOverdue <= 4) escalationLevel = 'L3';\n  else escalationLevel = 'EXECUTIVE';\n  \n  breachedCards.push({\n    cardId: card.id,\n    cardName: card.name,\n    cardUrl: card.url,\n    ticketId: ticketId || card.id,\n    customerTier,\n    category,\n    dueDate: card.due,\n    minutesOverdue,\n    hoursOverdue: hoursOverdue.toFixed(1),\n    escalationLevel,\n    assignedMembers: card.idMembers || [],\n    detectedAt: now.toISOString()\n  });\n});\n\nif (breachedCards.length === 0) return [];\n\nreturn breachedCards.map(card => ({ json: card }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000006",
+      "name": "Route by Escalation Level",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1140, 380],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$json.escalationLevel}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000007",
+      "name": "L1 Agent Slack DM",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1380, 160],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#support-team",
+        "text": "=⏰ *SLA Reminder [L1]* — {{$json.ticketId}}\n\nTicket {{$json.minutesOverdue}} minutes overdue\nCustomer Tier: {{$json.customerTier}}\n\nPlease respond immediately: {{$json.cardUrl}}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000008",
+      "name": "L2 Team Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1380, 300],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#support-escalations",
+        "text": "=🔴 *SLA BREACH [L2]* — {{$json.ticketId}}\n\nOverdue by {{$json.hoursOverdue}} hours\nCustomer: {{$json.customerTier}} | Category: {{$json.category}}\n\nTeam lead intervention required. {{$json.cardUrl}}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000009",
+      "name": "L3 Manager Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1380, 440],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "support-manager@yourcompany.com",
+        "subject": "=URGENT SLA Breach [L3]: {{$json.ticketId}} — {{$json.hoursOverdue}}h overdue",
+        "message": "=<p>SLA breach requires manager intervention.</p><p>Ticket: {{$json.ticketId}}<br>Overdue: {{$json.hoursOverdue}} hours<br>Customer Tier: {{$json.customerTier}}<br>Category: {{$json.category}}</p><p><a href='{{$json.cardUrl}}'>View Ticket in Trello</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000010",
+      "name": "Executive Discord Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [1380, 580],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "webhookUri": "YOUR_DISCORD_WEBHOOK_URL",
+        "content": "=🚨 **EXECUTIVE ESCALATION** — Ticket {{$json.ticketId}} is {{$json.hoursOverdue}} HOURS overdue for a {{$json.customerTier}} customer. Immediate executive intervention required.",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000011",
+      "name": "Update Trello Card Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1620, 380],
+      "parameters": {
+        "method": "PUT",
+        "url": "=https://api.trello.com/1/cards/{{$json.cardId}}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "key", "value": "YOUR_TRELLO_API_KEY"},
+            {"name": "token", "value": "YOUR_TRELLO_API_TOKEN"},
+            {"name": "desc", "value": "=ESCALATION: {{$json.escalationLevel}} ({{$json.hoursOverdue}}h overdue) — {{$json.detectedAt}}"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "q7r8s9t0-0017-0017-0017-000000000012",
+      "name": "Log Breach to Postgres Audit",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1840, 380],
+      "parameters": {
+        "operation": "insert",
+        "table": "sla_breach_audit",
+        "columns": "ticket_id,customer_tier,category,sla_deadline_utc,breach_detected_at,hours_overdue,escalation_level,card_url",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "postgres": {
+          "id": "warehouse-postgres",
+          "name": "Data Warehouse Postgres"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Every 5 Minutes Breach Check": {
+      "main": [[{"node": "Get Overdue Trello Cards", "type": "main", "index": 0}]]
+    },
+    "Get Overdue Trello Cards": {
+      "main": [[{"node": "Calculate Breach Status", "type": "main", "index": 0}]]
+    },
+    "Calculate Breach Status": {
+      "main": [[{"node": "Route by Escalation Level", "type": "main", "index": 0}]]
+    },
+    "Route by Escalation Level": {
+      "main": [
+        [{"node": "L1 Agent Slack DM", "type": "main", "index": 0}],
+        [{"node": "L2 Team Slack Alert", "type": "main", "index": 0}],
+        [{"node": "L3 Manager Email", "type": "main", "index": 0}],
+        [{"node": "Executive Discord Alert", "type": "main", "index": 0}]
+      ]
+    },
+    "L1 Agent Slack DM": {"main": [[{"node": "Update Trello Card Status", "type": "main", "index": 0}]]},
+    "L2 Team Slack Alert": {"main": [[{"node": "Update Trello Card Status", "type": "main", "index": 0}]]},
+    "L3 Manager Email": {"main": [[{"node": "Update Trello Card Status", "type": "main", "index": 0}]]},
+    "Executive Discord Alert": {"main": [[{"node": "Update Trello Card Status", "type": "main", "index": 0}]]},
+    "Update Trello Card Status": {"main": [[{"node": "Log Breach to Postgres Audit", "type": "main", "index": 0}]]}
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["operations", "sla", "trello", "discord", "postgres", "audit", "sub-workflow"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-17-v1"
+}

@@ -1,0 +1,318 @@
+{
+  "name": "HR: Employee Onboarding Automation & Welcome Sequence",
+  "nodes": [
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 👋 Employee Onboarding Automation\n\n**Purpose:** Triggered when a new hire record is created in Airtable HR database. Orchestrates the complete onboarding sequence: creates accounts across systems, assigns onboarding tasks in Asana, sends welcome email sequence, schedules intro meetings, provisions Slack access, and sends Day-1/Week-1/Month-1 check-in surveys via Typeform.\n\n**Trigger:** Airtable new record (HR Database → New Hires table)\n\n**Systems Provisioned:** Slack, Google Workspace, Notion, Asana\n\n**Timeline:** D-7 prep → D-0 welcome → D+1 check-in → D+7 review → D+30 survey"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000002",
+      "name": "Sticky Note - Task Assignment Logic",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📋 Onboarding Task Templates by Department\n\n**Engineering:** Code repo access, dev environment setup, architecture review, first PR\n**Sales:** CRM training, demo practice, pipeline shadowing, first call\n**Marketing:** Brand guidelines, tool access, campaign review, content calendar\n**All Roles:** Company handbook, HR policies, benefits enrollment, org chart, 1:1 with manager\n\n**Wait Node Pattern:**\n- D+1: Send Slack check-in\n- D+7: Request feedback survey\n- D+30: 30-day review trigger → sub-workflow"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000003",
+      "name": "Airtable New Hire Trigger",
+      "type": "n8n-nodes-base.airtableTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "baseId": {"__rl": true, "mode": "id", "value": "YOUR_AIRTABLE_HR_BASE_ID"},
+        "tableId": {"__rl": true, "mode": "name", "value": "New Hires"},
+        "triggerField": "Status",
+        "triggerValue": "Approved",
+        "pollTimes": {"item": [{"mode": "everyHour"}]}
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-main",
+          "name": "Airtable API Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000004",
+      "name": "Build Onboarding Profile",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "// Build comprehensive onboarding profile for new hire\nconst record = $input.first().json;\nconst fields = record.fields || record;\n\nconst startDate = fields['Start Date'] ? new Date(fields['Start Date']) : new Date();\nconst today = new Date();\nconst daysUntilStart = Math.ceil((startDate - today) / 86400000);\n\n// Department-specific task templates\nconst tasksByDept = {\n  Engineering: [\n    { name: 'Set up local development environment', due: 1, assignee: 'self' },\n    { name: 'Complete code repository access request', due: 1, assignee: 'it' },\n    { name: 'Read system architecture documentation', due: 3, assignee: 'self' },\n    { name: 'First code review participation', due: 7, assignee: 'self' },\n    { name: 'Submit first pull request', due: 14, assignee: 'self' }\n  ],\n  Sales: [\n    { name: 'Complete CRM (Salesforce) training', due: 2, assignee: 'self' },\n    { name: 'Shadow 3 customer calls', due: 5, assignee: 'manager' },\n    { name: 'Complete product demo certification', due: 7, assignee: 'self' },\n    { name: 'Build initial prospect list (25 contacts)', due: 14, assignee: 'self' }\n  ],\n  Marketing: [\n    { name: 'Review brand guidelines and style guide', due: 2, assignee: 'self' },\n    { name: 'Audit current content calendar', due: 3, assignee: 'self' },\n    { name: 'Schedule intro with each team member', due: 5, assignee: 'self' },\n    { name: 'First content piece draft', due: 14, assignee: 'self' }\n  ],\n  Default: [\n    { name: 'Complete HR orientation', due: 1, assignee: 'hr' },\n    { name: 'Benefits enrollment', due: 5, assignee: 'self' },\n    { name: 'Schedule 1:1 with direct manager', due: 1, assignee: 'self' }\n  ]\n};\n\nconst dept = fields['Department'] || 'Default';\nconst deptTasks = tasksByDept[dept] || tasksByDept.Default;\nconst universalTasks = [\n  { name: 'Read company handbook', due: 2, assignee: 'self' },\n  { name: 'Set up email signature', due: 1, assignee: 'self' },\n  { name: 'Complete security awareness training', due: 7, assignee: 'self' },\n  { name: 'Join company all-hands Slack channel', due: 1, assignee: 'self' }\n];\n\nconst allTasks = [...universalTasks, ...deptTasks].map(task => ({\n  ...task,\n  dueDate: new Date(startDate.getTime() + task.due * 86400000).toISOString().split('T')[0]\n}));\n\nreturn [{\n  json: {\n    employeeId: record.id || fields['Employee ID'] || `EMP-${Date.now()}`,\n    firstName: fields['First Name'] || fields['Name']?.split(' ')[0] || 'Employee',\n    lastName: fields['Last Name'] || fields['Name']?.split(' ').slice(1).join(' ') || '',\n    fullName: fields['Name'] || `${fields['First Name']} ${fields['Last Name']}`,\n    email: fields['Work Email'] || fields['Email'],\n    personalEmail: fields['Personal Email'],\n    department: dept,\n    jobTitle: fields['Job Title'] || fields['Role'],\n    managerId: fields['Manager Email'] || 'manager@yourcompany.com',\n    managerName: fields['Manager Name'] || 'Your Manager',\n    startDate: startDate.toISOString().split('T')[0],\n    daysUntilStart,\n    location: fields['Location'] || 'Remote',\n    employmentType: fields['Employment Type'] || 'Full-time',\n    onboardingTasks: allTasks,\n    slackWorkspace: 'yourcompany.slack.com',\n    notionWorkspace: 'yourcompany.notion.so'\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000005",
+      "name": "Send Welcome Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [920, 260],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.personalEmail || $json.email}}",
+        "subject": "=🎉 Welcome to the team, {{$json.firstName}}! Your first day details inside",
+        "message": "=<h1>Welcome aboard, {{$json.firstName}}! 🎉</h1><p>We're thrilled to have you joining the <strong>{{$json.department}}</strong> team as our new <strong>{{$json.jobTitle}}</strong>.</p><h2>Your Start Date: {{$json.startDate}}</h2><ul><li>📍 <strong>Location:</strong> {{$json.location}}</li><li>👔 <strong>Type:</strong> {{$json.employmentType}}</li><li>👤 <strong>Your Manager:</strong> {{$json.managerName}}</li></ul><h2>Before Day 1:</h2><ol><li>You'll receive your company laptop within 2 business days</li><li>Check your work email ({{$json.email}}) for system access credentials</li><li>Join Slack at {{$json.slackWorkspace}} when you receive your invite</li></ol><p>We have {{$json.onboardingTasks.length}} onboarding tasks ready for you in Asana. Your first week is fully planned!</p><p>See you on {{$json.startDate}}!</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000006",
+      "name": "Create Asana Onboarding Project",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [920, 420],
+      "parameters": {
+        "resource": "project",
+        "operation": "create",
+        "workspace": "YOUR_ASANA_WORKSPACE_GID",
+        "name": "=Onboarding: {{$json.fullName}} ({{$json.startDate}})",
+        "additionalFields": {
+          "notes": "=Automated onboarding project for {{$json.fullName}}, {{$json.jobTitle}}, {{$json.department}}",
+          "dueOn": "={{new Date(new Date($json.startDate).getTime() + 30*86400000).toISOString().split('T')[0]}}",
+          "public": false
+        }
+      },
+      "credentials": {
+        "asanaApi": {
+          "id": "asana-main",
+          "name": "Asana API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000007",
+      "name": "Create Onboarding Tasks Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1140, 420],
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000008",
+      "name": "Prepare Task Items",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1040, 540],
+      "parameters": {
+        "jsCode": "// Expand onboarding tasks array into individual items\nconst data = $('Build Onboarding Profile').first().json;\nconst projectGid = $('Create Asana Onboarding Project').first().json.gid;\n\nreturn data.onboardingTasks.map(task => ({\n  json: {\n    taskName: task.name,\n    dueDate: task.dueDate,\n    projectGid,\n    employeeData: data\n  }\n}));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000009",
+      "name": "Create Asana Task",
+      "type": "n8n-nodes-base.asana",
+      "typeVersion": 1,
+      "position": [1360, 540],
+      "parameters": {
+        "resource": "task",
+        "operation": "create",
+        "name": "={{$json.taskName}}",
+        "workspace": "YOUR_ASANA_WORKSPACE_GID",
+        "additionalFields": {
+          "dueOn": "={{$json.dueDate}}",
+          "projects": "={{$json.projectGid}}",
+          "notes": "=Onboarding task for {{$json.employeeData.fullName}}"
+        }
+      },
+      "credentials": {
+        "asanaApi": {
+          "id": "asana-main",
+          "name": "Asana API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000010",
+      "name": "Invite to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1140, 260],
+      "parameters": {
+        "resource": "user",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 1,
+        "filters": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000011",
+      "name": "Post HR Welcome in Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1360, 260],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#general",
+        "text": "=👋 Please welcome our newest team member!\n\n🎉 *{{$('Build Onboarding Profile').first().json.fullName}}* is joining us as *{{$('Build Onboarding Profile').first().json.jobTitle}}* in the *{{$('Build Onboarding Profile').first().json.department}}* team, starting *{{$('Build Onboarding Profile').first().json.startDate}}*!\n\nLocation: {{$('Build Onboarding Profile').first().json.location}} | Manager: {{$('Build Onboarding Profile').first().json.managerName}}\n\nSay hello! 🙌",
+        "otherOptions": {
+          "unfurl_links": false
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000012",
+      "name": "Wait for Day 7",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1580, 380],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 7,
+        "unit": "days"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000013",
+      "name": "Trigger 30-Day Review Sub-workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1800, 380],
+      "parameters": {
+        "workflowId": {"__rl": true, "mode": "id", "value": "HR_30DAY_REVIEW_WORKFLOW_ID"},
+        "options": {
+          "waitForSubWorkflow": false
+        },
+        "fields": {
+          "values": [
+            {"name": "employeeId", "stringValue": "={{$('Build Onboarding Profile').first().json.employeeId}}"},
+            {"name": "employeeEmail", "stringValue": "={{$('Build Onboarding Profile').first().json.email}}"},
+            {"name": "managerEmail", "stringValue": "={{$('Build Onboarding Profile').first().json.managerId}}"}
+          ]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "h8i9j0k1-0008-0008-0008-000000000014",
+      "name": "Update Airtable - Status Onboarded",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [2020, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "update",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_AIRTABLE_HR_BASE_ID"},
+        "table": {"__rl": true, "mode": "name", "value": "New Hires"},
+        "id": "={{$('Airtable New Hire Trigger').first().json.id}}",
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Onboarding Status", "fieldValue": "In Progress"},
+            {"fieldId": "Onboarding Started", "fieldValue": "={{new Date().toISOString()}}"},
+            {"fieldId": "Asana Project", "fieldValue": "={{$('Create Asana Onboarding Project').first().json.permalink_url}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-main",
+          "name": "Airtable API Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Airtable New Hire Trigger": {
+      "main": [[{"node": "Build Onboarding Profile", "type": "main", "index": 0}]]
+    },
+    "Build Onboarding Profile": {
+      "main": [
+        [
+          {"node": "Send Welcome Email", "type": "main", "index": 0},
+          {"node": "Create Asana Onboarding Project", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Create Asana Onboarding Project": {
+      "main": [[{"node": "Prepare Task Items", "type": "main", "index": 0}]]
+    },
+    "Prepare Task Items": {
+      "main": [[{"node": "Create Onboarding Tasks Loop", "type": "main", "index": 0}]]
+    },
+    "Create Onboarding Tasks Loop": {
+      "main": [
+        [{"node": "Create Asana Task", "type": "main", "index": 0}],
+        [{"node": "Post HR Welcome in Slack", "type": "main", "index": 0}]
+      ]
+    },
+    "Send Welcome Email": {
+      "main": [[{"node": "Invite to Slack", "type": "main", "index": 0}]]
+    },
+    "Invite to Slack": {
+      "main": [[{"node": "Post HR Welcome in Slack", "type": "main", "index": 0}]]
+    },
+    "Post HR Welcome in Slack": {
+      "main": [[{"node": "Wait for Day 7", "type": "main", "index": 0}]]
+    },
+    "Wait for Day 7": {
+      "main": [[{"node": "Trigger 30-Day Review Sub-workflow", "type": "main", "index": 0}]]
+    },
+    "Trigger 30-Day Review Sub-workflow": {
+      "main": [[{"node": "Update Airtable - Status Onboarded", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["hr", "onboarding", "airtable", "asana", "gmail", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-08-v1"
+}

@@ -1,0 +1,282 @@
+{
+  "name": "Marketing: Competitor Intelligence Monitor & AI Briefing",
+  "nodes": [
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🕵️ Competitor Intelligence Monitor\n\n**Purpose:** Monitors 5 competitor websites and their RSS feeds/social signals daily. Detects pricing changes, new feature launches, blog posts, job listings, and press releases. Uses GPT-4 to analyze competitive implications and generate a weekly competitor briefing delivered via email and Notion.\n\n**Trigger:** Daily cron 7 AM → Competitor RSS + HTTP checks → AI analysis → Delta detection → Weekly digest compile → Email report\n\n**Competitors Tracked:** Set competitor list in the Code node below. Each gets its own monitoring profile."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000002",
+      "name": "Sticky Note - Signal Types",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📡 Monitored Signal Types\n\n1. **Blog/Content:** New posts via RSS feed\n2. **Pricing:** HTTP GET pricing page + text diff vs last snapshot\n3. **Job Listings:** Scrape careers page for new roles (signals product direction)\n4. **Social:** Twitter mentions, LinkedIn posts via search API\n5. **Press:** Google News RSS for company name mentions\n\n**Alert Triggers:**\n- Pricing change detected → Immediate Slack to product/sales\n- New enterprise feature announced → AI competitive analysis\n- Major hiring surge in specific dept → Strategic intel note\n- Press coverage > threshold → Add to weekly digest"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000003",
+      "name": "Daily Competitor Monitor Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 7 * * *"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000004",
+      "name": "Define Competitor Profiles",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "// Define competitor monitoring profiles\nconst competitors = [\n  {\n    name: 'Competitor Alpha',\n    domain: 'https://competitoralpha.com',\n    rssUrl: 'https://competitoralpha.com/blog/feed.xml',\n    pricingUrl: 'https://competitoralpha.com/pricing',\n    careersUrl: 'https://competitoralpha.com/careers',\n    newsQuery: 'Competitor+Alpha+company'\n  },\n  {\n    name: 'Competitor Beta',\n    domain: 'https://competitorbeta.io',\n    rssUrl: 'https://competitorbeta.io/rss.xml',\n    pricingUrl: 'https://competitorbeta.io/plans',\n    careersUrl: 'https://competitorbeta.io/jobs',\n    newsQuery: 'Competitor+Beta'\n  },\n  {\n    name: 'Competitor Gamma',\n    domain: 'https://competitorgamma.com',\n    rssUrl: 'https://blog.competitorgamma.com/feed',\n    pricingUrl: 'https://competitorgamma.com/pricing',\n    careersUrl: 'https://competitorgamma.com/about/careers',\n    newsQuery: 'CompetitorGamma'\n  }\n];\n\nreturn competitors.map(c => ({ json: { ...c, checkDate: new Date().toISOString() } }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000005",
+      "name": "Fetch Competitor RSS",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [920, 260],
+      "parameters": {
+        "url": "={{$json.rssUrl}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000006",
+      "name": "Fetch Competitor Pricing Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 420],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$('Define Competitor Profiles').item.json.pricingUrl}}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000007",
+      "name": "Fetch Google News for Competitor",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [920, 560],
+      "parameters": {
+        "url": "=https://news.google.com/rss/search?q={{$('Define Competitor Profiles').item.json.newsQuery}}&hl=en-US&gl=US&ceid=US:en",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000008",
+      "name": "Aggregate Competitor Intelligence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 420],
+      "parameters": {
+        "jsCode": "const competitorProfile = $('Define Competitor Profiles').first().json;\nconst rssItems = $('Fetch Competitor RSS').all();\nconst pricingHtml = $('Fetch Competitor Pricing Page').first().json.data || '';\nconst newsItems = $('Fetch Google News for Competitor').all();\n\nconst yesterday = new Date(Date.now() - 86400000);\n\n// Parse new blog posts (last 24h)\nconst newPosts = rssItems\n  .filter(item => {\n    const date = new Date(item.json.pubDate || item.json.isoDate || 0);\n    return date > yesterday;\n  })\n  .map(item => ({\n    title: item.json.title,\n    link: item.json.link,\n    date: item.json.pubDate || item.json.isoDate,\n    snippet: (item.json.contentSnippet || item.json.summary || '').slice(0, 200)\n  }));\n\n// Extract pricing signals from HTML (simplified - look for common price patterns)\nconst priceMatches = pricingHtml.match(/\\$[\\d,]+(?:\\.\\d{2})?(?:\\/(?:mo|month|yr|year|user))?/gi) || [];\nconst uniquePrices = [...new Set(priceMatches)].slice(0, 10);\n\n// Recent news\nconst recentNews = newsItems\n  .filter(item => {\n    const date = new Date(item.json.pubDate || item.json.isoDate || 0);\n    return date > yesterday;\n  })\n  .map(item => ({\n    headline: item.json.title,\n    source: item.json.creator || 'Unknown',\n    link: item.json.link,\n    date: item.json.pubDate\n  }))\n  .slice(0, 5);\n\nreturn [{\n  json: {\n    competitor: competitorProfile.name,\n    domain: competitorProfile.domain,\n    checkDate: competitorProfile.checkDate,\n    newBlogPosts: newPosts,\n    pricingSignals: uniquePrices,\n    recentNews,\n    hasSignificantActivity: newPosts.length > 0 || recentNews.length > 0,\n    blogPostCount: newPosts.length,\n    newsCount: recentNews.length\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000009",
+      "name": "Filter Active Competitors",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [1380, 420],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false},
+          "conditions": [
+            {
+              "id": "activity-check",
+              "leftValue": "={{$json.hasSignificantActivity}}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "equal"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000010",
+      "name": "GPT-4 Competitive Analysis",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1600, 420],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a senior competitive intelligence analyst for a B2B SaaS company. Analyze competitor activity and provide strategic insights. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze today's competitor activity for {{$json.competitor}}:\n\nNew Blog Posts ({{$json.blogPostCount}}):\n{{JSON.stringify($json.newBlogPosts)}}\n\nPricing Signals Found: {{$json.pricingSignals.join(', ')}}\n\nRecent News ({{$json.newsCount}}):\n{{JSON.stringify($json.recentNews)}}\n\nReturn JSON:\n{\"threat_level\": \"high|medium|low\", \"key_moves\": [\"string\"], \"strategic_implications\": \"string\", \"recommended_response\": \"string\", \"talking_points\": [\"string for sales team\"], \"watch_for\": \"string\"}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 600}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000011",
+      "name": "Parse Analysis & Build Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1820, 420],
+      "parameters": {
+        "jsCode": "const intelligenceData = $('Filter Active Competitors').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet analysis;\ntry {\n  analysis = JSON.parse(aiContent);\n} catch(e) {\n  analysis = { threat_level: 'low', key_moves: [], strategic_implications: 'Manual review needed', recommended_response: '', talking_points: [] };\n}\n\nreturn [{ json: { ...intelligenceData, analysis } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000012",
+      "name": "Save to Notion Intelligence DB",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [2040, 320],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_COMPETITOR_INTEL_DB_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Competitor", "type": "title", "title": "={{$json.competitor}}"},
+            {"key": "Date", "type": "date", "dateValue": "={{$json.checkDate}}"},
+            {"key": "Threat Level", "type": "select", "selectValue": "={{$json.analysis.threat_level}}"},
+            {"key": "Blog Posts", "type": "number", "numberValue": "={{$json.blogPostCount}}"},
+            {"key": "News Items", "type": "number", "numberValue": "={{$json.newsCount}}"},
+            {"key": "Strategic Implications", "type": "richText", "textContent": "={{$json.analysis.strategic_implications}}"},
+            {"key": "Recommended Response", "type": "richText", "textContent": "={{$json.analysis.recommended_response}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion-main",
+          "name": "Notion API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "k1l2m3n4-0011-0011-0011-000000000013",
+      "name": "Slack Intel Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2040, 520],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#competitive-intel",
+        "text": "=🕵️ *Competitor Activity: {{$json.competitor}}* — Threat: {{$json.analysis.threat_level?.toUpperCase()}}\n\n*Key Moves:*\n{{$json.analysis.key_moves?.map((m, i) => (i+1) + '. ' + m).join('\\n')}}\n\n*Strategic Implication:* {{$json.analysis.strategic_implications}}\n\n*Sales Talking Points:*\n{{$json.analysis.talking_points?.map(t => '• ' + t).join('\\n')}}\n\nFull report in Notion.",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Daily Competitor Monitor Cron": {
+      "main": [[{"node": "Define Competitor Profiles", "type": "main", "index": 0}]]
+    },
+    "Define Competitor Profiles": {
+      "main": [
+        [
+          {"node": "Fetch Competitor RSS", "type": "main", "index": 0},
+          {"node": "Fetch Competitor Pricing Page", "type": "main", "index": 0},
+          {"node": "Fetch Google News for Competitor", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Competitor RSS": {
+      "main": [[{"node": "Aggregate Competitor Intelligence", "type": "main", "index": 0}]]
+    },
+    "Fetch Competitor Pricing Page": {
+      "main": [[{"node": "Aggregate Competitor Intelligence", "type": "main", "index": 0}]]
+    },
+    "Fetch Google News for Competitor": {
+      "main": [[{"node": "Aggregate Competitor Intelligence", "type": "main", "index": 0}]]
+    },
+    "Aggregate Competitor Intelligence": {
+      "main": [[{"node": "Filter Active Competitors", "type": "main", "index": 0}]]
+    },
+    "Filter Active Competitors": {
+      "main": [[{"node": "GPT-4 Competitive Analysis", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Competitive Analysis": {
+      "main": [[{"node": "Parse Analysis & Build Report", "type": "main", "index": 0}]]
+    },
+    "Parse Analysis & Build Report": {
+      "main": [
+        [
+          {"node": "Save to Notion Intelligence DB", "type": "main", "index": 0},
+          {"node": "Slack Intel Alert", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["marketing", "competitor-intel", "rss", "ai", "notion", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-11-v1"
+}

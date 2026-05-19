@@ -1,0 +1,206 @@
+{
+  "name": "Customer Support: AI Knowledge Base Builder & FAQ Updater",
+  "nodes": [
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📚 AI Knowledge Base Builder\n\n**Purpose:** Analyzes resolved support tickets weekly to identify knowledge gaps. Uses GPT-4 to cluster similar tickets, detect unanswered patterns, generate new FAQ articles, and update the Notion knowledge base. Flags articles that need human review. Reports knowledge base health metrics to the support team.\n\n**Trigger:** Weekly cron (Friday 5PM) → Pull resolved tickets from Airtable → AI clustering → Gap analysis → Article generation → Notion publish → Slack report\n\n**Output:** New KB articles in Notion, updated FAQ categories, Slack digest with KB health score"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000002",
+      "name": "Sticky Note - KB Strategy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📋 Knowledge Base Maintenance Rules\n\n**Article Generation Triggers:**\n- Same question asked 3+ times this week\n- Agent escalated to L2+ for same issue 2+ times\n- New product feature with no KB coverage\n\n**Quality Gates:**\n- AI confidence >= 80%: Auto-publish to Notion\n- AI confidence 60-79%: Draft for human review\n- AI confidence < 60%: Flag for manual creation\n\n**Article Structure:**\n1. Title (searchable keywords)\n2. Problem statement\n3. Step-by-step solution\n4. Related articles\n5. When to escalate to support\n\n**Review cycle:** All AI-generated articles expire after 90 days unless validated"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000003",
+      "name": "Weekly KB Update Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 17 * * 5"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000004",
+      "name": "Fetch Resolved Tickets This Week",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [700, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "search",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_SUPPORT_AIRTABLE_BASE"},
+        "table": {"__rl": true, "mode": "name", "value": "Support Tickets"},
+        "filterByFormula": "AND({Status}='Resolved', IS_AFTER({Resolved At}, DATEADD(TODAY(), -7, 'days')))",
+        "returnAll": true,
+        "options": {}
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000005",
+      "name": "Prepare Ticket Corpus",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "jsCode": "const tickets = $input.all();\n\nif (tickets.length === 0) return [{ json: { noTickets: true, message: 'No resolved tickets this week' } }];\n\n// Build corpus for AI analysis\nconst corpus = tickets.map(item => {\n  const f = item.json.fields || item.json;\n  return {\n    id: item.json.id,\n    subject: f['Subject'] || f['Ticket Title'] || '',\n    category: f['Category'] || 'general',\n    resolution: f['Resolution Notes'] || f['Agent Notes'] || '',\n    escalated: f['Escalated'] === true || f['Escalation Level'] !== 'L1',\n    resolutionTime: f['Resolution Time Hours'] || 0\n  };\n}).filter(t => t.subject);\n\n// Find categories with 3+ tickets (potential KB gap)\nconst categoryCount = {};\ncorpus.forEach(t => {\n  categoryCount[t.category] = (categoryCount[t.category] || 0) + 1;\n});\n\nconst highFreqCategories = Object.entries(categoryCount)\n  .filter(([cat, count]) => count >= 3)\n  .sort((a, b) => b[1] - a[1]);\n\nconst ticketSummary = corpus.slice(0, 50).map(t =>\n  `Category: ${t.category} | Subject: ${t.subject} | Resolution: ${t.resolution.slice(0, 100)}`\n).join('\\n');\n\nreturn [{\n  json: {\n    totalTickets: corpus.length,\n    highFreqCategories,\n    ticketSummary,\n    corpus: corpus.slice(0, 50),\n    weekStart: new Date(Date.now() - 7 * 86400000).toISOString().split('T')[0],\n    weekEnd: new Date().toISOString().split('T')[0]\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000006",
+      "name": "GPT-4 Identify Gaps & Generate Articles",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1140, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a customer success and knowledge management expert. Analyze support tickets to identify knowledge gaps and generate self-service articles. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this week's support tickets ({{$json.totalTickets}} resolved) and generate knowledge base articles:\n\nHigh-frequency categories:\n{{JSON.stringify($json.highFreqCategories)}}\n\nTicket patterns:\n{{$json.ticketSummary}}\n\nGenerate: {\"kb_health_score\": 75, \"articles_needed\": [{\"title\": \"article title\", \"category\": \"billing\", \"problem\": \"problem description\", \"solution\": \"step-by-step solution\", \"related_topics\": [\"topic1\"], \"confidence\": 85, \"publish\": true}], \"existing_article_updates\": [\"article needing update\"], \"coverage_gaps\": [\"uncovered topic\"], \"weekly_insights\": \"2 sentence summary\"}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 2000}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000007",
+      "name": "Parse KB Plan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 380],
+      "parameters": {
+        "jsCode": "const ticketData = $('Prepare Ticket Corpus').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet kbPlan;\ntry {\n  kbPlan = JSON.parse(aiContent);\n} catch(e) {\n  const stripped = aiContent.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n  try { kbPlan = JSON.parse(stripped); }\n  catch(e2) { kbPlan = { kb_health_score: 0, articles_needed: [], weekly_insights: 'Parse error' }; }\n}\n\nconst articlesToPublish = (kbPlan.articles_needed || []).filter(a => a.confidence >= 80 && a.publish);\nconst articlesDraft = (kbPlan.articles_needed || []).filter(a => a.confidence < 80 || !a.publish);\n\nreturn [{\n  json: {\n    ...ticketData,\n    ...kbPlan,\n    articlesToPublish,\n    articlesDraft,\n    totalArticlesGenerated: (kbPlan.articles_needed || []).length\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000008",
+      "name": "Publish Articles to Notion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 300],
+      "parameters": {
+        "jsCode": "// Expand articles to publish as individual items for Notion\nconst data = $input.first().json;\nreturn (data.articlesToPublish || []).map(article => ({ json: { ...article, publishedAt: new Date().toISOString() } }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000009",
+      "name": "Create Notion KB Article",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1800, 300],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_KB_DATABASE_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Title", "type": "title", "title": "={{$json.title}}"},
+            {"key": "Category", "type": "select", "selectValue": "={{$json.category}}"},
+            {"key": "Status", "type": "select", "selectValue": "Published"},
+            {"key": "AI Generated", "type": "checkbox", "checkboxValue": true},
+            {"key": "Confidence", "type": "number", "numberValue": "={{$json.confidence}}"},
+            {"key": "Published At", "type": "date", "dateValue": "={{$json.publishedAt}}"},
+            {"key": "Expires At", "type": "date", "dateValue": "={{new Date(Date.now() + 90 * 86400000).toISOString()}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "v2w3x4y5-0022-0022-0022-000000000010",
+      "name": "Slack KB Weekly Report",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1580, 520],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#customer-success",
+        "text": "=📚 *Weekly KB Health Report*\n\n*Health Score:* {{$('Parse KB Plan').first().json.kb_health_score}}/100\n*Tickets Analyzed:* {{$('Parse KB Plan').first().json.totalTickets}}\n*Week:* {{$('Parse KB Plan').first().json.weekStart}} → {{$('Parse KB Plan').first().json.weekEnd}}\n\n*This Week:*\n- Articles Published: {{$('Parse KB Plan').first().json.articlesToPublish?.length || 0}}\n- Drafts for Review: {{$('Parse KB Plan').first().json.articlesDraft?.length || 0}}\n- Coverage Gaps: {{$('Parse KB Plan').first().json.coverage_gaps?.length || 0}}\n\n*Insights:* {{$('Parse KB Plan').first().json.weekly_insights}}\n\n<https://notion.so/YOUR_KB_LINK|View Knowledge Base>",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Weekly KB Update Cron": {
+      "main": [[{"node": "Fetch Resolved Tickets This Week", "type": "main", "index": 0}]]
+    },
+    "Fetch Resolved Tickets This Week": {
+      "main": [[{"node": "Prepare Ticket Corpus", "type": "main", "index": 0}]]
+    },
+    "Prepare Ticket Corpus": {
+      "main": [[{"node": "GPT-4 Identify Gaps & Generate Articles", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Identify Gaps & Generate Articles": {
+      "main": [[{"node": "Parse KB Plan", "type": "main", "index": 0}]]
+    },
+    "Parse KB Plan": {
+      "main": [
+        [{"node": "Publish Articles to Notion", "type": "main", "index": 0}],
+        [{"node": "Slack KB Weekly Report", "type": "main", "index": 0}]
+      ]
+    },
+    "Publish Articles to Notion": {
+      "main": [[{"node": "Create Notion KB Article", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["customer-support", "knowledge-base", "ai", "notion", "airtable", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-22-v1"
+}

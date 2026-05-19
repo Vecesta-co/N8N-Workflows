@@ -1,0 +1,274 @@
+{
+  "name": "Marketing: Webinar Funnel Automation & Attendance Nurture",
+  "nodes": [
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🎤 Webinar Funnel Automation\n\n**Purpose:** Full lifecycle webinar automation. Triggered by Typeform registration. Sends confirmation + calendar invite. Runs reminder sequences (-7 days, -24h, -1h). After webinar: segments attendees vs no-shows. Sends recording to all, personalized follow-up based on attendance. Routes hot attendees to sales pipeline. Tracks all metrics in Airtable.\n\n**Trigger:** Typeform registration → Confirmation → Reminder sequence → Post-webinar segmentation → Follow-up nurture\n\n**Key Metric:** Attendee-to-demo conversion tracked per webinar cohort in Google Sheets"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000002",
+      "name": "Sticky Note - Sequence Timeline",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## ⏰ Communication Timeline\n\nD-0 (Registration):\n- Confirmation email with Zoom link + calendar .ics\n- Add to Airtable registrants list\n- Tag in HubSpot\n\nD-7 (1 week before):\n- Reminder email with agenda preview\n\nD-1 (24h before):\n- Urgency email + prep checklist\n\nD-0 (1h before):\n- Final reminder with direct Zoom link\n\nPost-Webinar (Attendees):\n- Recording + slide deck + bonus resource\n- Hot lead → Sales SDR alert\n\nPost-Webinar (No-Shows):\n- Sorry-you-missed-it + recording offer\n- Offer next webinar date"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000003",
+      "name": "Webinar Registration Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "webinar-registration",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000004",
+      "name": "Parse Registration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst answers = body.form_response?.answers || [];\nconst defs = body.form_response?.definition?.fields || [];\n\nconst fm = {};\ndefs.forEach(f => { fm[f.id] = f.title; });\n\nconst fields = {};\nanswers.forEach(a => {\n  const label = fm[a.field?.id] || a.field?.id;\n  if (a.type === 'email') fields[label] = a.email;\n  else if (a.type === 'text') fields[label] = a.text;\n  else if (a.type === 'choice') fields[label] = a.choice?.label;\n});\n\nconst webinarDate = fields['Webinar Date'] || '2024-02-15T14:00:00Z';\nconst webinarTs = new Date(webinarDate);\n\nreturn [{\n  json: {\n    registrantId: 'REG-' + Date.now().toString(36).toUpperCase(),\n    email: fields['Email'] || fields['Work Email'],\n    firstName: fields['First Name'] || fields['Name']?.split(' ')[0],\n    lastName: fields['Last Name'] || '',\n    company: fields['Company'] || '',\n    jobTitle: fields['Job Title'] || '',\n    webinarDate: webinarDate,\n    webinarTitle: fields['Webinar'] || 'Growth Strategies Webinar',\n    zoomLink: 'https://zoom.us/j/YOUR_MEETING_ID',\n    registeredAt: new Date().toISOString(),\n    sevenDayReminderAt: new Date(webinarTs.getTime() - 7 * 86400000).toISOString(),\n    oneDayReminderAt: new Date(webinarTs.getTime() - 86400000).toISOString(),\n    oneHourReminderAt: new Date(webinarTs.getTime() - 3600000).toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000005",
+      "name": "Add to Airtable Registrants",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [920, 260],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_WEBINAR_BASE_ID"},
+        "table": {"__rl": true, "mode": "name", "value": "Registrants"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Registrant ID", "fieldValue": "={{$json.registrantId}}"},
+            {"fieldId": "Email", "fieldValue": "={{$json.email}}"},
+            {"fieldId": "Name", "fieldValue": "={{$json.firstName}} {{$json.lastName}}"},
+            {"fieldId": "Company", "fieldValue": "={{$json.company}}"},
+            {"fieldId": "Job Title", "fieldValue": "={{$json.jobTitle}}"},
+            {"fieldId": "Webinar", "fieldValue": "={{$json.webinarTitle}}"},
+            {"fieldId": "Webinar Date", "fieldValue": "={{$json.webinarDate}}"},
+            {"fieldId": "Status", "fieldValue": "Registered"},
+            {"fieldId": "Registered At", "fieldValue": "={{$json.registeredAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000006",
+      "name": "Send Confirmation Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [920, 420],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=You're registered: {{$json.webinarTitle}}",
+        "message": "=<h2>You're in, {{$json.firstName}}!</h2><p>Your spot is confirmed for <strong>{{$json.webinarTitle}}</strong> on {{new Date($json.webinarDate).toLocaleDateString('en-US', {weekday:'long',year:'numeric',month:'long',day:'numeric'})}}.</p><p><strong>Zoom Link:</strong> <a href='{{$json.zoomLink}}'>{{$json.zoomLink}}</a></p><p>Add to calendar: we'll send reminders 7 days, 24 hours, and 1 hour before.</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000007",
+      "name": "Tag in HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [920, 560],
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "firstName": "={{$json.firstName}}",
+          "lastName": "={{$json.lastName}}",
+          "company": "={{$json.company}}",
+          "jobtitle": "={{$json.jobTitle}}",
+          "lifecyclestage": "lead",
+          "customFields": {
+            "customField": [
+              {"name": "webinar_registered", "value": "true"},
+              {"name": "webinar_title", "value": "={{$json.webinarTitle}}"}
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "hubspotApi": {"id": "hubspot-main", "name": "HubSpot API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000008",
+      "name": "Wait Until 7-Day Reminder",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1160, 380],
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{$json.sevenDayReminderAt}}"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000009",
+      "name": "Send 7-Day Reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1380, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=1 Week Away: {{$json.webinarTitle}}",
+        "message": "=<p>Hi {{$json.firstName}},</p><p>Just a reminder that <strong>{{$json.webinarTitle}}</strong> is one week away!</p><p>Zoom link: <a href='{{$json.zoomLink}}'>{{$json.zoomLink}}</a></p><p>See you there!</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000010",
+      "name": "Wait Until 24-Hour Reminder",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1600, 380],
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{$json.oneDayReminderAt}}"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000011",
+      "name": "Send 24-Hour Reminder + WhatsApp",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1820, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=Tomorrow: {{$json.webinarTitle}} — Your prep checklist",
+        "message": "=<p>Hi {{$json.firstName}},</p><p>Tomorrow is the day! Here's your prep checklist:</p><ul><li>Test your Zoom: <a href='{{$json.zoomLink}}'>{{$json.zoomLink}}</a></li><li>Prepare your questions</li><li>Find a quiet space</li></ul><p>We start at {{new Date($json.webinarDate).toLocaleTimeString('en-US', {hour:'2-digit', minute:'2-digit'})}}.</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000012",
+      "name": "Wait Until 1-Hour Reminder",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2040, 380],
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{$json.oneHourReminderAt}}"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "u1v2w3x4-0021-0021-0021-000000000013",
+      "name": "Send 1-Hour Final Reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2260, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=Starting in 1 hour — Join now: {{$json.webinarTitle}}",
+        "message": "=<p>Hi {{$json.firstName}},</p><p>We start in 1 hour! Click to join: <a href='{{$json.zoomLink}}'>{{$json.zoomLink}}</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Webinar Registration Webhook": {
+      "main": [[{"node": "Parse Registration", "type": "main", "index": 0}]]
+    },
+    "Parse Registration": {
+      "main": [
+        [
+          {"node": "Add to Airtable Registrants", "type": "main", "index": 0},
+          {"node": "Send Confirmation Email", "type": "main", "index": 0},
+          {"node": "Tag in HubSpot", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Send Confirmation Email": {
+      "main": [[{"node": "Wait Until 7-Day Reminder", "type": "main", "index": 0}]]
+    },
+    "Wait Until 7-Day Reminder": {
+      "main": [[{"node": "Send 7-Day Reminder", "type": "main", "index": 0}]]
+    },
+    "Send 7-Day Reminder": {
+      "main": [[{"node": "Wait Until 24-Hour Reminder", "type": "main", "index": 0}]]
+    },
+    "Wait Until 24-Hour Reminder": {
+      "main": [[{"node": "Send 24-Hour Reminder + WhatsApp", "type": "main", "index": 0}]]
+    },
+    "Send 24-Hour Reminder + WhatsApp": {
+      "main": [[{"node": "Wait Until 1-Hour Reminder", "type": "main", "index": 0}]]
+    },
+    "Wait Until 1-Hour Reminder": {
+      "main": [[{"node": "Send 1-Hour Final Reminder", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["marketing", "webinar", "gmail", "airtable", "hubspot", "automation"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-21-v1"
+}

@@ -1,0 +1,283 @@
+{
+  "name": "AI: Multi-Agent Research & Report Generation Pipeline",
+  "nodes": [
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🔬 Multi-Agent Research & Report Generation\n\n**Purpose:** Accepts a research topic via webhook. Orchestrates 3 specialized AI agents in sequence: (1) Research Agent — searches and synthesizes sources, (2) Analysis Agent — identifies patterns, trends, and insights, (3) Writer Agent — produces a structured executive report. Saves report to Notion, Google Drive, and emails to stakeholders.\n\n**Architecture:** Single-pass multi-agent pipeline using separate GPT-4 calls with role-specific system prompts and context chaining.\n\n**Output Format:** Executive summary, key findings, data tables, recommendations, sources cited"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000002",
+      "name": "Sticky Note - Agent Roles",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🤖 Agent Role Definitions\n\n**Agent 1 - Research Agent:**\nFinds and summarizes relevant information. Cites sources. Builds a fact base. No opinion or analysis.\n\n**Agent 2 - Analysis Agent:**\nReceives Agent 1 output. Identifies patterns, contradictions, trends. Quantifies where possible. No writing/formatting.\n\n**Agent 3 - Writer Agent:**\nReceives Agent 1 + 2 outputs. Writes polished executive report with proper structure, recommendations, and next steps.\n\n**Context Chaining:** Each agent receives the accumulated context from all previous agents to maintain coherence."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000003",
+      "name": "Research Request Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "research-request",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000004",
+      "name": "Validate & Setup Research Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const req = $input.first().json.body || $input.first().json;\n\nif (!req.topic) throw new Error('Missing research topic');\n\nconst jobId = 'RES-' + Date.now().toString(36).toUpperCase();\nconst depth = req.depth || 'standard'; // quick|standard|deep\nconst audience = req.audience || 'executive';\nconst requesterEmail = req.email || 'research@yourcompany.com';\n\n// Set model based on depth\nconst model = depth === 'deep' ? 'gpt-4o' : 'gpt-4o-mini';\nconst maxTokens = depth === 'deep' ? 2000 : depth === 'standard' ? 1500 : 800;\n\nreturn [{\n  json: {\n    jobId,\n    topic: req.topic,\n    depth,\n    audience,\n    requesterEmail,\n    model,\n    maxTokens,\n    additionalContext: req.context || '',\n    focusAreas: req.focus_areas || [],\n    startedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000005",
+      "name": "Fetch Supporting Data from Web",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 380],
+      "parameters": {
+        "method": "GET",
+        "url": "https://serpapi.com/search.json",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "q", "value": "={{$json.topic}}"},
+            {"name": "api_key", "value": "YOUR_SERPAPI_KEY"},
+            {"name": "num", "value": "10"},
+            {"name": "tbm", "value": "nws"}
+          ]
+        },
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000006",
+      "name": "Prepare Web Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "const job = $('Validate & Setup Research Job').first().json;\nconst serpData = $input.first().json;\n\nconst results = serpData.news_results || serpData.organic_results || [];\nconst webContext = results.slice(0, 8).map((r, i) =>\n  `[${i+1}] ${r.title} — ${r.snippet || r.description || ''} (Source: ${r.link || r.source?.href || 'unknown'})`\n).join('\\n\\n');\n\nreturn [{ json: { ...job, webContext, sourceCount: results.length } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000007",
+      "name": "Agent 1 - Research",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "={{$json.model}}",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a specialized research agent. Your ONLY job is to synthesize information accurately and comprehensively. Do not analyze or make recommendations. Cite sources. Be factual."
+            },
+            {
+              "role": "user",
+              "content": "=Research topic: {{$json.topic}}\nAdditional context: {{$json.additionalContext}}\nFocus areas: {{$json.focusAreas.join(', ') || 'general'}}\n\nWeb search results:\n{{$json.webContext}}\n\nProvide: comprehensive research summary (500-800 words), key facts with citations, data points found, knowledge gaps identified, and list of most relevant sources. No analysis, just facts."
+            }
+          ]
+        },
+        "options": {"temperature": 0.2, "maxTokens": "={{$json.maxTokens}}"}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000008",
+      "name": "Capture Research Output",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1580, 380],
+      "parameters": {
+        "mode": "manual",
+        "fields": {
+          "values": [
+            {"name": "researchOutput", "type": "string", "value": "={{$json.message?.content || $json.choices?.[0]?.message?.content}}"}
+          ]
+        },
+        "options": {"includeBinaryData": false}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000009",
+      "name": "Agent 2 - Analysis",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1800, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a specialized analysis agent. Your ONLY job is to identify patterns, trends, contradictions, and quantified insights from research. Do not write prose reports — produce structured analytical findings."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this research on: {{$('Validate & Setup Research Job').first().json.topic}}\n\nResearch Summary:\n{{$json.researchOutput}}\n\nProvide: top 5 key trends, 3 contradictions or tensions found, quantified metrics where available, implications for business strategy, confidence level (1-10) in each finding, and 3 critical questions this raises. Be analytical, not descriptive."
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 1200}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000010",
+      "name": "Agent 3 - Writer",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [2020, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert business report writer. Write polished, structured executive reports that are clear, concise, and actionable. Use professional markdown formatting."
+            },
+            {
+              "role": "user",
+              "content": "=Write an executive research report on: {{$('Validate & Setup Research Job').first().json.topic}}\nAudience: {{$('Validate & Setup Research Job').first().json.audience}}\n\nResearch Foundation:\n{{$('Capture Research Output').first().json.researchOutput}}\n\nAnalysis Output:\n{{$input.item(0).json.message?.content || ''}}\n\nStructure:\n# Executive Summary (3 sentences)\n## Key Findings (5-7 bullet points with data)\n## Detailed Analysis (2-3 paragraphs)\n## Strategic Recommendations (3-5 actionable items)\n## Risks & Considerations\n## Sources Referenced\n---\nMake it decision-ready for a C-suite audience."
+            }
+          ]
+        },
+        "options": {"temperature": 0.4, "maxTokens": 2000}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000011",
+      "name": "Save Report to Notion",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [2240, 280],
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "pageId": "YOUR_NOTION_RESEARCH_PARENT_PAGE_ID",
+        "title": "=Research Report: {{$('Validate & Setup Research Job').first().json.topic}} ({{$('Validate & Setup Research Job').first().json.jobId}})",
+        "propertiesUi": {
+          "propertyValues": []
+        },
+        "blockUi": {
+          "blockValues": [
+            {
+              "type": "paragraph",
+              "textContent": "={{$input.first().json.message?.content || 'Report generation failed'}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "r8s9t0u1-0018-0018-0018-000000000012",
+      "name": "Email Report to Requester",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2240, 480],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$('Validate & Setup Research Job').first().json.requesterEmail}}",
+        "subject": "=Research Report Ready: {{$('Validate & Setup Research Job').first().json.topic}}",
+        "message": "=<h2>Research Report: {{$('Validate & Setup Research Job').first().json.topic}}</h2><p>Job ID: {{$('Validate & Setup Research Job').first().json.jobId}}</p><hr/><div style='white-space:pre-wrap;font-family:sans-serif'>{{$input.first().json.message?.content || 'Report unavailable'}}</div>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Research Request Webhook": {
+      "main": [[{"node": "Validate & Setup Research Job", "type": "main", "index": 0}]]
+    },
+    "Validate & Setup Research Job": {
+      "main": [[{"node": "Fetch Supporting Data from Web", "type": "main", "index": 0}]]
+    },
+    "Fetch Supporting Data from Web": {
+      "main": [[{"node": "Prepare Web Context", "type": "main", "index": 0}]]
+    },
+    "Prepare Web Context": {
+      "main": [[{"node": "Agent 1 - Research", "type": "main", "index": 0}]]
+    },
+    "Agent 1 - Research": {
+      "main": [[{"node": "Capture Research Output", "type": "main", "index": 0}]]
+    },
+    "Capture Research Output": {
+      "main": [[{"node": "Agent 2 - Analysis", "type": "main", "index": 0}]]
+    },
+    "Agent 2 - Analysis": {
+      "main": [[{"node": "Agent 3 - Writer", "type": "main", "index": 0}]]
+    },
+    "Agent 3 - Writer": {
+      "main": [
+        [
+          {"node": "Save Report to Notion", "type": "main", "index": 0},
+          {"node": "Email Report to Requester", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ai", "research", "multi-agent", "openai", "notion", "gmail"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-18-v1"
+}

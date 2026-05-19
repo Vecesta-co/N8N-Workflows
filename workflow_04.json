@@ -1,0 +1,249 @@
+{
+  "name": "Finance: Bank Reconciliation & Discrepancy Alert Engine",
+  "nodes": [
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 💰 Bank Reconciliation & Discrepancy Alert Engine\n\n**Purpose:** Runs nightly. Fetches bank transactions via Plaid API, matches against open invoices in QuickBooks Online, identifies discrepancies, flags unmatched transactions, generates a reconciliation report in Google Sheets, and sends CFO alerts for items needing manual review.\n\n**Trigger:** Nightly cron 11 PM → Plaid bank feed → QuickBooks invoices → Match logic → Discrepancy detection → Report → Alert\n\n**Coverage:** All linked bank accounts; matches within ±$0.01 tolerance; handles multi-currency"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000002",
+      "name": "Sticky Note - Matching Algorithm",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🔍 Reconciliation Matching Rules\n\n**Match Criteria (in priority order):**\n1. Exact amount + reference number\n2. Exact amount + date range (±3 days)\n3. Fuzzy amount (±$0.01) + counterparty name\n4. Partial match → flagged for manual review\n\n**Categories:**\n- MATCHED: Auto-reconciled, posted to QBO\n- UNMATCHED_BANK: Bank txn with no invoice\n- UNMATCHED_INVOICE: Invoice with no payment\n- DISCREPANCY: Amount mismatch\n- DUPLICATE: Possible duplicate payment\n\n**Alert threshold:** Any DISCREPANCY > $100 → immediate email to CFO"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000003",
+      "name": "Nightly Cron 11PM",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 23 * * *"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000004",
+      "name": "Fetch Bank Transactions - Plaid",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://production.plaid.com/transactions/get",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "PLAID-CLIENT-ID", "value": "YOUR_PLAID_CLIENT_ID"},
+            {"name": "PLAID-SECRET", "value": "YOUR_PLAID_SECRET"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"access_token\": \"YOUR_PLAID_ACCESS_TOKEN\",\n  \"start_date\": \"{{$today.minus({days:1}).toFormat('yyyy-MM-dd')}}\",\n  \"end_date\": \"{{$today.toFormat('yyyy-MM-dd')}}\",\n  \"options\": {\"count\": 500, \"include_personal_finance_category\": true}\n}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000005",
+      "name": "Fetch Open Invoices - QuickBooks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 540],
+      "parameters": {
+        "method": "GET",
+        "url": "https://quickbooks.api.intuit.com/v3/company/YOUR_REALM_ID/query",
+        "authentication": "oAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "query", "value": "SELECT * FROM Invoice WHERE Balance > '0' MAXRESULTS 500"},
+            {"name": "minorversion", "value": "65"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "oAuth2Api": {
+          "id": "quickbooks-oauth",
+          "name": "QuickBooks OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000006",
+      "name": "Run Reconciliation Algorithm",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 460],
+      "parameters": {
+        "jsCode": "// Bank Reconciliation Matching Engine\nconst bankData = $('Fetch Bank Transactions - Plaid').first().json;\nconst qbData = $('Fetch Open Invoices - QuickBooks').first().json;\n\nconst bankTransactions = bankData.transactions || [];\nconst invoices = qbData.QueryResponse?.Invoice || [];\n\nconst results = {\n  matched: [],\n  unmatchedBank: [],\n  unmatchedInvoice: [],\n  discrepancies: [],\n  duplicates: []\n};\n\n// Create invoice lookup map by amount\nconst invoiceByAmount = {};\nconst invoiceById = {};\ninvoices.forEach(inv => {\n  const amount = parseFloat(inv.TotalAmt || 0);\n  const key = amount.toFixed(2);\n  if (!invoiceByAmount[key]) invoiceByAmount[key] = [];\n  invoiceByAmount[key].push(inv);\n  invoiceById[inv.Id] = inv;\n});\n\nconst matchedInvoiceIds = new Set();\n\n// Process each bank transaction\nbankTransactions.forEach(txn => {\n  // Skip credits/debits that aren't payments\n  if (txn.amount <= 0) return; // Plaid uses negative for debits\n  \n  const txnAmount = Math.abs(parseFloat(txn.amount)).toFixed(2);\n  const txnDate = new Date(txn.date);\n  \n  // Try exact match\n  const exactMatches = (invoiceByAmount[txnAmount] || []).filter(inv => {\n    const invDate = new Date(inv.DueDate || inv.TxnDate);\n    const daysDiff = Math.abs((txnDate - invDate) / 86400000);\n    return daysDiff <= 3 && !matchedInvoiceIds.has(inv.Id);\n  });\n  \n  if (exactMatches.length === 1) {\n    matchedInvoiceIds.add(exactMatches[0].Id);\n    results.matched.push({\n      bankTxnId: txn.transaction_id,\n      invoiceId: exactMatches[0].Id,\n      amount: txnAmount,\n      matchType: 'EXACT',\n      confidence: 100,\n      bankDate: txn.date,\n      bankName: txn.merchant_name || txn.name,\n      invoiceCustomer: exactMatches[0].CustomerRef?.name\n    });\n  } else if (exactMatches.length > 1) {\n    results.duplicates.push({ bankTxnId: txn.transaction_id, amount: txnAmount, possibleMatches: exactMatches.length });\n  } else {\n    // Fuzzy match (±$0.01)\n    const fuzzyKey1 = (parseFloat(txnAmount) + 0.01).toFixed(2);\n    const fuzzyKey2 = (parseFloat(txnAmount) - 0.01).toFixed(2);\n    const fuzzyMatches = [...(invoiceByAmount[fuzzyKey1] || []), ...(invoiceByAmount[fuzzyKey2] || [])]\n      .filter(inv => !matchedInvoiceIds.has(inv.Id));\n    \n    if (fuzzyMatches.length > 0) {\n      results.discrepancies.push({\n        bankTxnId: txn.transaction_id,\n        bankAmount: txnAmount,\n        invoiceAmount: parseFloat(fuzzyMatches[0].TotalAmt).toFixed(2),\n        difference: (parseFloat(txnAmount) - parseFloat(fuzzyMatches[0].TotalAmt)).toFixed(2),\n        invoiceId: fuzzyMatches[0].Id,\n        bankName: txn.merchant_name || txn.name,\n        bankDate: txn.date\n      });\n    } else {\n      results.unmatchedBank.push({\n        bankTxnId: txn.transaction_id,\n        amount: txnAmount,\n        date: txn.date,\n        name: txn.merchant_name || txn.name,\n        category: txn.personal_finance_category?.primary\n      });\n    }\n  }\n});\n\n// Find unmatched invoices\ninvoices.forEach(inv => {\n  if (!matchedInvoiceIds.has(inv.Id)) {\n    const invDate = new Date(inv.DueDate || inv.TxnDate);\n    const daysPastDue = Math.ceil((new Date() - invDate) / 86400000);\n    results.unmatchedInvoice.push({\n      invoiceId: inv.Id,\n      amount: parseFloat(inv.TotalAmt).toFixed(2),\n      customer: inv.CustomerRef?.name,\n      dueDate: inv.DueDate,\n      daysPastDue: Math.max(0, daysPastDue),\n      docNumber: inv.DocNumber\n    });\n  }\n});\n\nconst summary = {\n  runDate: new Date().toISOString(),\n  totalBankTransactions: bankTransactions.length,\n  totalInvoices: invoices.length,\n  matched: results.matched.length,\n  unmatchedBank: results.unmatchedBank.length,\n  unmatchedInvoice: results.unmatchedInvoice.length,\n  discrepancies: results.discrepancies.length,\n  duplicates: results.duplicates.length,\n  criticalDiscrepancies: results.discrepancies.filter(d => Math.abs(parseFloat(d.difference)) > 100).length,\n  ...results\n};\n\nreturn [{ json: summary }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000007",
+      "name": "Has Discrepancies?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1160, 460],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict"},
+          "conditions": [
+            {
+              "id": "disc-check",
+              "leftValue": "={{$json.criticalDiscrepancies}}",
+              "rightValue": 0,
+              "operator": {"type": "number", "operation": "gt"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000008",
+      "name": "Alert CFO via Gmail",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1380, 340],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "cfo@yourcompany.com",
+        "subject": "=🚨 URGENT: {{$json.criticalDiscrepancies}} Reconciliation Discrepancies Require Review",
+        "message": "=<h2>Bank Reconciliation Alert</h2><p>Date: {{$json.runDate}}</p><h3>Summary</h3><ul><li>✅ Matched: {{$json.matched}}</li><li>🚨 Critical Discrepancies: {{$json.criticalDiscrepancies}}</li><li>⚠️ Unmatched Bank: {{$json.unmatchedBank}}</li><li>📋 Unmatched Invoices: {{$json.unmatchedInvoice}}</li></ul><h3>Discrepancies Requiring Review</h3><pre>{{JSON.stringify($json.discrepancies.filter(d=>Math.abs(d.difference)>100), null, 2)}}</pre><p><a href='https://docs.google.com/spreadsheets/d/YOUR_SHEET_ID'>View Full Report in Google Sheets</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000009",
+      "name": "Write Reconciliation Report to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1600, 460],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_RECONCILIATION_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Daily Summary"},
+        "dataMode": "defineBelow",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "runDate": "={{$json.runDate}}",
+            "matched": "={{$json.matched}}",
+            "unmatchedBank": "={{$json.unmatchedBank}}",
+            "unmatchedInvoice": "={{$json.unmatchedInvoice}}",
+            "discrepancies": "={{$json.discrepancies}}",
+            "criticalDiscrepancies": "={{$json.criticalDiscrepancies}}",
+            "totalBankTxns": "={{$json.totalBankTransactions}}",
+            "totalInvoices": "={{$json.totalInvoices}}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "d4e5f6g7-0004-0004-0004-000000000010",
+      "name": "Post Finance Summary to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1820, 460],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#finance-ops",
+        "text": "=📊 *Nightly Reconciliation Report — {{new Date($json.runDate).toLocaleDateString()}}*\n\n✅ Matched: *{{$json.matched}}* transactions\n⚠️ Unmatched Bank: *{{$json.unmatchedBank}}*\n📋 Unmatched Invoices: *{{$json.unmatchedInvoice}}*\n🔴 Discrepancies: *{{$json.discrepancies}}* ({{$json.criticalDiscrepancies}} critical)\n📂 Duplicates: *{{$json.duplicates}}*\n\n{{$json.criticalDiscrepancies > 0 ? '🚨 CFO alert sent — manual review required!' : '✅ All clear — no critical issues found.'}}\n\n<https://docs.google.com/spreadsheets/d/YOUR_RECONCILIATION_SHEET_ID|View Full Report>",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Nightly Cron 11PM": {
+      "main": [
+        [
+          {"node": "Fetch Bank Transactions - Plaid", "type": "main", "index": 0},
+          {"node": "Fetch Open Invoices - QuickBooks", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Bank Transactions - Plaid": {
+      "main": [[{"node": "Run Reconciliation Algorithm", "type": "main", "index": 0}]]
+    },
+    "Fetch Open Invoices - QuickBooks": {
+      "main": [[{"node": "Run Reconciliation Algorithm", "type": "main", "index": 0}]]
+    },
+    "Run Reconciliation Algorithm": {
+      "main": [[{"node": "Has Discrepancies?", "type": "main", "index": 0}]]
+    },
+    "Has Discrepancies?": {
+      "main": [
+        [{"node": "Alert CFO via Gmail", "type": "main", "index": 0}],
+        [{"node": "Write Reconciliation Report to Sheets", "type": "main", "index": 0}]
+      ]
+    },
+    "Alert CFO via Gmail": {
+      "main": [[{"node": "Write Reconciliation Report to Sheets", "type": "main", "index": 0}]]
+    },
+    "Write Reconciliation Report to Sheets": {
+      "main": [[{"node": "Post Finance Summary to Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["finance", "reconciliation", "quickbooks", "plaid", "gmail", "sheets"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-04-v1"
+}

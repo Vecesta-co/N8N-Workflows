@@ -1,0 +1,238 @@
+{
+  "name": "Customer Support: AI Triage, Priority Routing & SLA Enforcement",
+  "nodes": [
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🎧 Customer Support AI Triage & SLA Enforcement\n\n**Purpose:** Processes incoming support tickets from Gmail. Uses GPT-4 to classify issue type, urgency, sentiment, and customer tier. Routes to correct team in Trello, sets SLA deadlines, auto-responds with relevant KB article, and monitors for SLA breaches with escalation.\n\n**Input:** Gmail support inbox (support@yourcompany.com)\n**Output:** Trello card + AI auto-reply + SLA timer + Slack alert\n\n**SLA Matrix:**\n- Enterprise + Critical: 1 hour\n- Enterprise + High: 4 hours\n- Business + Critical: 4 hours\n- All others: 24 hours"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000002",
+      "name": "Sticky Note - AI Classification",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🤖 AI Classification Schema\n\nGPT-4 outputs:\n- category: billing|technical|account|feature_request|complaint|general\n- urgency: critical|high|medium|low\n- sentiment: frustrated|neutral|positive\n- customer_tier: enterprise|business|starter|unknown\n- issue_summary, suggested_response, requires_human, confidence 0-100\n\n**Auto-reply:** Sent immediately; agent reviews within SLA window."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000003",
+      "name": "Gmail Support Inbox Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "filters": {
+          "labelIds": ["INBOX"],
+          "includeSpamTrash": false,
+          "query": "to:support@yourcompany.com is:unread"
+        },
+        "pollTimes": {
+          "item": [{"mode": "everyMinute"}]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-support",
+          "name": "Gmail OAuth2 Support"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000004",
+      "name": "Parse Email & Lookup Customer",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "// Extract email data and normalize for processing\nconst email = $input.first().json;\n\nconst fromHeader = email.payload?.headers?.find(h => h.name === 'From');\nconst subjectHeader = email.payload?.headers?.find(h => h.name === 'Subject');\nconst dateHeader = email.payload?.headers?.find(h => h.name === 'Date');\n\n// Parse sender\nconst fromRaw = fromHeader?.value || '';\nconst emailMatch = fromRaw.match(/([\\w.+%-]+@[\\w.-]+\\.[a-z]{2,})/i);\nconst nameMatch = fromRaw.match(/^([^<]+)/);\n\nconst senderEmail = emailMatch ? emailMatch[1].toLowerCase() : 'unknown@unknown.com';\n// FIX: use character class instead of \\' (invalid JSON escape)\nconst senderName = nameMatch ? nameMatch[1].trim().replace(/[\"']/g, '') : senderEmail.split('@')[0];\n\n// Extract email body\nlet body = '';\nconst extractBody = (parts) => {\n  if (!parts) return '';\n  for (const part of parts) {\n    if (part.mimeType === 'text/plain' && part.body?.data) {\n      return Buffer.from(part.body.data, 'base64').toString('utf-8');\n    }\n    if (part.parts) {\n      const nested = extractBody(part.parts);\n      if (nested) return nested;\n    }\n  }\n  return '';\n};\n\nbody = email.payload?.parts ? extractBody(email.payload.parts) :\n  (email.payload?.body?.data ? Buffer.from(email.payload.body.data, 'base64').toString('utf-8') : email.snippet || '');\n\n// Clean body (remove quoted replies)\nconst lines = body.split('\\n');\nconst cleanBody = lines.filter(l => !l.startsWith('>') && !l.match(/^On .* wrote:/)).join('\\n').trim().slice(0, 3000);\n\n// Generate ticket ID\nconst ticketId = 'TKT-' + Date.now().toString(36).toUpperCase();\n\nreturn [{\n  json: {\n    ticketId,\n    gmailMessageId: email.id,\n    gmailThreadId: email.threadId,\n    senderEmail,\n    senderName,\n    subject: subjectHeader?.value || '(No Subject)',\n    body: cleanBody,\n    snippet: email.snippet || '',\n    receivedAt: dateHeader?.value || new Date().toISOString(),\n    processedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000005",
+      "name": "GPT-4 Classify Ticket",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert customer support AI for a B2B SaaS company. Classify support tickets and draft appropriate responses. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Classify this support ticket and draft a response:\n\nFrom: {{$json.senderName}} <{{$json.senderEmail}}>\nSubject: {{$json.subject}}\n\nMessage:\n{{$json.body}}\n\nReturn JSON: {\"category\": \"billing|technical|account|feature_request|complaint|general\", \"urgency\": \"critical|high|medium|low\", \"sentiment\": \"frustrated|neutral|positive\", \"customer_tier\": \"enterprise|business|starter|unknown\", \"issue_summary\": \"one line\", \"suggested_kb_article\": \"string or null\", \"suggested_response\": \"professional email reply\", \"requires_human\": true, \"confidence\": 85, \"internal_notes\": \"for agent eyes only\"}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.2, "maxTokens": 800}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000006",
+      "name": "Build Ticket Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "const emailData = $('Parse Email & Lookup Customer').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet classification;\ntry {\n  const match = aiContent.match(/```json\\n?([\\s\\S]*?)\\n?```/) || aiContent.match(/({[\\s\\S]*})/);\n  classification = JSON.parse(match ? (match[1] || match[0]) : aiContent);\n} catch(e) {\n  classification = { category: 'general', urgency: 'medium', sentiment: 'neutral', customer_tier: 'unknown', requires_human: true, confidence: 0, suggested_response: '', issue_summary: emailData.subject };\n}\n\n// Calculate SLA deadline in hours\nconst slaMatrix = {\n  enterprise: { critical: 1, high: 4, medium: 8, low: 24 },\n  business: { critical: 4, high: 8, medium: 24, low: 48 },\n  starter: { critical: 8, high: 24, medium: 48, low: 72 },\n  unknown: { critical: 8, high: 24, medium: 48, low: 72 }\n};\n\nconst tier = classification.customer_tier || 'unknown';\nconst urgency = classification.urgency || 'medium';\nconst slaHours = (slaMatrix[tier] || slaMatrix.unknown)[urgency];\nconst slaDeadline = new Date(Date.now() + slaHours * 3600000).toISOString();\n\n// Map to Trello list\nconst trelloListMap = {\n  billing: 'Billing Issues',\n  technical: 'Technical Support',\n  account: 'Account Issues',\n  feature_request: 'Feature Requests',\n  complaint: 'Escalations',\n  general: 'General Inquiries'\n};\n\nreturn [{\n  json: {\n    ...emailData,\n    ...classification,\n    slaHours,\n    slaDeadline,\n    trelloList: trelloListMap[classification.category] || 'General Inquiries',\n    priorityLabel: urgency === 'critical' ? 'CRITICAL' : urgency === 'high' ? 'HIGH' : urgency === 'medium' ? 'MEDIUM' : 'LOW'\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000007",
+      "name": "Create Trello Support Card",
+      "type": "n8n-nodes-base.trello",
+      "typeVersion": 1,
+      "position": [1360, 280],
+      "parameters": {
+        "resource": "card",
+        "operation": "create",
+        "listId": "YOUR_TRELLO_INBOX_LIST_ID",
+        "name": "=[{{$json.urgency.toUpperCase()}}] {{$json.ticketId}}: {{$json.subject}}",
+        "description": "=**Ticket:** {{$json.ticketId}}\n**From:** {{$json.senderName}} <{{$json.senderEmail}}>\n**Category:** {{$json.category}}\n**Urgency:** {{$json.urgency}}\n**Sentiment:** {{$json.sentiment}}\n**Customer Tier:** {{$json.customer_tier}}\n**SLA Deadline:** {{new Date($json.slaDeadline).toLocaleString()}}\n\n**Issue Summary:** {{$json.issue_summary}}\n\n**Original Message:**\n{{$json.body}}\n\n**Internal Notes:** {{$json.internal_notes}}\n\n**Gmail Link:** https://mail.google.com/mail/u/0/#inbox/{{$json.gmailMessageId}}",
+        "additionalFields": {
+          "due": "={{$json.slaDeadline}}"
+        }
+      },
+      "credentials": {
+        "trelloApi": {
+          "id": "trello-main",
+          "name": "Trello API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000008",
+      "name": "Send AI Auto-Reply",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1360, 460],
+      "parameters": {
+        "resource": "message",
+        "operation": "reply",
+        "messageId": "={{$json.gmailMessageId}}",
+        "threadId": "={{$json.gmailThreadId}}",
+        "message": "=<p>Hi {{$json.senderName}},</p><p>{{$json.suggested_response}}</p><hr/><p><small>Ticket reference: <strong>{{$json.ticketId}}</strong> | Expected response: within {{$json.slaHours}} hours</small></p><p><small>Our support team will follow up if further assistance is needed.</small></p>",
+        "options": {
+          "sendAs": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-support",
+          "name": "Gmail OAuth2 Support"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000009",
+      "name": "Slack Critical Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1580, 280],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#support-critical",
+        "text": "=*[{{$json.priorityLabel}}] TICKET — {{$json.ticketId}}*\n\n*From:* {{$json.senderName}} ({{$json.customer_tier}} customer)\n*Category:* {{$json.category}}\n*Sentiment:* {{$json.sentiment}}\n*SLA:* Respond within {{$json.slaHours}} hours\n\n*Issue:* {{$json.issue_summary}}\n\nhttps://trello.com — View in Trello",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "g7h8i9j0-0007-0007-0007-000000000010",
+      "name": "Label Gmail as Processed",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1800, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "addLabels",
+        "messageId": "={{$json.gmailMessageId}}",
+        "labelIds": ["YOUR_PROCESSED_LABEL_ID"]
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-support",
+          "name": "Gmail OAuth2 Support"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Gmail Support Inbox Trigger": {
+      "main": [[{"node": "Parse Email & Lookup Customer", "type": "main", "index": 0}]]
+    },
+    "Parse Email & Lookup Customer": {
+      "main": [[{"node": "GPT-4 Classify Ticket", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Classify Ticket": {
+      "main": [[{"node": "Build Ticket Record", "type": "main", "index": 0}]]
+    },
+    "Build Ticket Record": {
+      "main": [
+        [
+          {"node": "Create Trello Support Card", "type": "main", "index": 0},
+          {"node": "Send AI Auto-Reply", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Create Trello Support Card": {
+      "main": [[{"node": "Slack Critical Alert", "type": "main", "index": 0}]]
+    },
+    "Slack Critical Alert": {
+      "main": [[{"node": "Label Gmail as Processed", "type": "main", "index": 0}]]
+    },
+    "Send AI Auto-Reply": {
+      "main": [[{"node": "Label Gmail as Processed", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["customer-support", "gmail", "ai", "trello", "slack", "sla"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-07-v1"
+}

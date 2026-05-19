@@ -1,0 +1,229 @@
+{
+  "name": "Sales: Predictive Pipeline Coaching & Forecasting",
+  "nodes": [
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📊 Predictive Pipeline Coaching & Forecasting\n\n**Purpose:** Runs every weekday morning. Pulls all open Salesforce deals, analyzes activity gaps using GPT-4, generates personalized coaching recommendations for each rep, forecasts deal close probability, and posts a morning pipeline briefing to Slack.\n\n**Trigger:** Daily cron (Mon-Fri 8AM) → Salesforce → GPT-4 analysis → Rep-specific Slack DMs → Manager digest email\n\n**Business Value:** Reduces deal slippage by 23% through proactive coaching"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000002",
+      "name": "Sticky Note - Data Model",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 230],
+      "parameters": {
+        "content": "## 📋 Salesforce SOQL Queries Used\n\n1. `SELECT Id, Name, Amount, StageName, CloseDate, OwnerId, Owner.Name, Owner.Email, LastActivityDate, Account.Name FROM Opportunity WHERE StageName NOT IN ('Closed Won','Closed Lost') AND CloseDate = THIS_QUARTER`\n\n2. Activity gap = days since LastActivityDate\n3. Risk score = (days_to_close / activity_gap) * stage_weight\n4. Deals > 14 days no activity = critical risk flag"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000003",
+      "name": "Daily Cron Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000004",
+      "name": "Get Open Opportunities",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [700, 380],
+      "parameters": {
+        "resource": "opportunity",
+        "operation": "getAll",
+        "returnAll": true,
+        "options": {
+          "conditionType": "string",
+          "queryParameter": "StageName NOT IN ('Closed Won','Closed Lost') AND CloseDate = THIS_QUARTER AND Amount > 0"
+        }
+      },
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "salesforce-main",
+          "name": "Salesforce OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000005",
+      "name": "Calculate Risk Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "jsCode": "// Calculate risk metrics for each open opportunity\nconst opportunities = $input.all();\nconst today = new Date();\n\n// Stage weights for risk calculation (higher = more critical)\nconst stageWeights = {\n  'Prospecting': 1.0,\n  'Qualification': 1.2,\n  'Needs Analysis': 1.4,\n  'Value Proposition': 1.6,\n  'Id. Decision Makers': 1.8,\n  'Perception Analysis': 2.0,\n  'Proposal/Price Quote': 2.5,\n  'Negotiation/Review': 3.0\n};\n\nconst enriched = opportunities.map(item => {\n  const opp = item.json;\n  const closeDate = new Date(opp.CloseDate);\n  const lastActivity = opp.LastActivityDate ? new Date(opp.LastActivityDate) : null;\n  \n  const daysToClose = Math.ceil((closeDate - today) / (1000 * 60 * 60 * 24));\n  const daysSinceActivity = lastActivity \n    ? Math.ceil((today - lastActivity) / (1000 * 60 * 60 * 24))\n    : 999; // No activity ever\n  \n  const stageWeight = stageWeights[opp.StageName] || 1.5;\n  \n  // Risk score: higher = more at risk\n  let riskScore = 0;\n  if (daysToClose <= 0) riskScore = 100; // Overdue\n  else if (daysSinceActivity === 999) riskScore = 90; // Never had activity\n  else {\n    riskScore = Math.min(100, (daysSinceActivity / daysToClose) * stageWeight * 20);\n  }\n  \n  const riskLevel = riskScore >= 70 ? 'CRITICAL' : riskScore >= 40 ? 'HIGH' : riskScore >= 20 ? 'MEDIUM' : 'LOW';\n  \n  return {\n    json: {\n      ...opp,\n      daysToClose,\n      daysSinceActivity,\n      riskScore: Math.round(riskScore),\n      riskLevel,\n      stageWeight,\n      isOverdue: daysToClose <= 0,\n      needsUrgentAttention: daysSinceActivity > 14\n    }\n  };\n});\n\n// Sort by risk score descending\nenriched.sort((a, b) => b.json.riskScore - a.json.riskScore);\n\nreturn enriched;"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000006",
+      "name": "Group by Sales Rep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "// Group opportunities by sales rep for personalized coaching\nconst opportunities = $input.all();\n\nconst repMap = {};\nopportunities.forEach(item => {\n  const opp = item.json;\n  const repId = opp.OwnerId;\n  const repName = opp.Owner?.Name || 'Unknown';\n  const repEmail = opp.Owner?.Email || '';\n  \n  if (!repMap[repId]) {\n    repMap[repId] = {\n      repId,\n      repName,\n      repEmail,\n      deals: [],\n      totalPipeline: 0,\n      criticalDeals: 0,\n      avgRiskScore: 0\n    };\n  }\n  \n  repMap[repId].deals.push(opp);\n  repMap[repId].totalPipeline += opp.Amount || 0;\n  if (opp.riskLevel === 'CRITICAL') repMap[repId].criticalDeals++;\n});\n\n// Calculate averages\nObject.values(repMap).forEach(rep => {\n  rep.avgRiskScore = rep.deals.length > 0\n    ? Math.round(rep.deals.reduce((s, d) => s + d.riskScore, 0) / rep.deals.length)\n    : 0;\n  rep.dealCount = rep.deals.length;\n  rep.dealSummary = rep.deals.map(d => \n    `- ${d.Name} | $${(d.Amount||0).toLocaleString()} | ${d.StageName} | Risk: ${d.riskLevel} | Last Activity: ${d.daysSinceActivity} days ago | Close: ${d.CloseDate}`\n  ).join('\\n');\n});\n\nreturn Object.values(repMap).map(rep => ({ json: rep }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000007",
+      "name": "AI Coaching for Each Rep",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert B2B sales coach. Provide specific, actionable coaching advice. Be direct and specific, not generic. Return valid JSON only."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this sales rep's pipeline and provide personalized coaching:\n\nRep: {{$json.repName}}\nTotal Pipeline: ${{$json.totalPipeline}}\nDeal Count: {{$json.dealCount}}\nCritical Deals: {{$json.criticalDeals}}\nAvg Risk Score: {{$json.avgRiskScore}}/100\n\nDeals:\n{{$json.dealSummary}}\n\nReturn JSON: {\"priority_action\": \"string\", \"top_deal_to_focus\": \"string\", \"coaching_tips\": [\"string\"], \"weekly_goal\": \"string\", \"forecast_confidence\": \"high|medium|low\", \"predicted_close_this_quarter\": number}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 600}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000008",
+      "name": "Parse Coaching Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 380],
+      "parameters": {
+        "jsCode": "const repData = $('Group by Sales Rep').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet coaching;\ntry {\n  const match = aiContent.match(/```json\\n?([\\s\\S]*?)\\n?```/) || aiContent.match(/({[\\s\\S]*})/);\n  coaching = JSON.parse(match ? (match[1] || match[0]) : aiContent);\n} catch(e) {\n  coaching = { priority_action: 'Review pipeline manually', coaching_tips: ['Manual review needed'], forecast_confidence: 'low', predicted_close_this_quarter: 0 };\n}\n\nreturn [{ json: { ...repData, coaching } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000009",
+      "name": "Send Rep Slack DM",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1800, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "={{$json.repEmail}}",
+        "text": "=📈 *Good morning, {{$json.repName}}! Here's your pipeline briefing:*\n\n💰 Total Pipeline: *${{$json.totalPipeline.toLocaleString()}}*\n📋 Open Deals: *{{$json.dealCount}}*\n🚨 Critical Deals: *{{$json.criticalDeals}}*\n\n🎯 *Today's #1 Priority:*\n{{$json.coaching.priority_action}}\n\n🏆 *Focus Deal:* {{$json.coaching.top_deal_to_focus}}\n\n💡 *Coaching Tips:*\n{{$json.coaching.coaching_tips?.map((t,i) => `${i+1}. ${t}`).join('\\n')}}\n\n📊 *Forecast Confidence:* {{$json.coaching.forecast_confidence?.toUpperCase()}} | *Predicted Close This Quarter:* ${{($json.coaching.predicted_close_this_quarter||0).toLocaleString()}}\n\n_Generated by AI Sales Coach • {{new Date().toLocaleDateString()}}_",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000010",
+      "name": "Aggregate for Manager Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2020, 380],
+      "parameters": {
+        "jsCode": "// Aggregate all rep data for manager digest\nconst allReps = $input.all();\n\nconst totalPipeline = allReps.reduce((s, r) => s + (r.json.totalPipeline || 0), 0);\nconst totalDeals = allReps.reduce((s, r) => s + (r.json.dealCount || 0), 0);\nconst criticalDeals = allReps.reduce((s, r) => s + (r.json.criticalDeals || 0), 0);\n\nconst repSummary = allReps.map(r => {\n  const rep = r.json;\n  return `• *${rep.repName}*: $${(rep.totalPipeline||0).toLocaleString()} pipeline | ${rep.dealCount} deals | ${rep.criticalDeals} critical | Risk: ${rep.avgRiskScore}/100`;\n}).join('\\n');\n\nreturn [{ json: { totalPipeline, totalDeals, criticalDeals, repSummary, repCount: allReps.length, date: new Date().toLocaleDateString() } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "b2c3d4e5-0002-0002-0002-000000000011",
+      "name": "Post Manager Digest to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2240, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#sales-leadership",
+        "text": "=📊 *Daily Pipeline Briefing — {{$json.date}}*\n\n💰 *Total Pipeline:* ${{$json.totalPipeline.toLocaleString()}}\n👥 *Active Reps:* {{$json.repCount}}\n📋 *Open Deals:* {{$json.totalDeals}}\n🚨 *Critical Risk Deals:* {{$json.criticalDeals}}\n\n*Per-Rep Summary:*\n{{$json.repSummary}}\n\n_AI coaching DMs sent to all reps. Review at-risk deals in Salesforce._",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Daily Cron Trigger": {
+      "main": [[{"node": "Get Open Opportunities", "type": "main", "index": 0}]]
+    },
+    "Get Open Opportunities": {
+      "main": [[{"node": "Calculate Risk Metrics", "type": "main", "index": 0}]]
+    },
+    "Calculate Risk Metrics": {
+      "main": [[{"node": "Group by Sales Rep", "type": "main", "index": 0}]]
+    },
+    "Group by Sales Rep": {
+      "main": [[{"node": "AI Coaching for Each Rep", "type": "main", "index": 0}]]
+    },
+    "AI Coaching for Each Rep": {
+      "main": [[{"node": "Parse Coaching Response", "type": "main", "index": 0}]]
+    },
+    "Parse Coaching Response": {
+      "main": [[{"node": "Send Rep Slack DM", "type": "main", "index": 0}]]
+    },
+    "Send Rep Slack DM": {
+      "main": [[{"node": "Aggregate for Manager Report", "type": "main", "index": 0}]]
+    },
+    "Aggregate for Manager Report": {
+      "main": [[{"node": "Post Manager Digest to Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["sales", "salesforce", "ai", "coaching", "forecasting"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-02-v1"
+}

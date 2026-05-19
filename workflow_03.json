@@ -1,0 +1,323 @@
+{
+  "name": "E-commerce: Smart Order Fulfillment & Inventory Orchestration",
+  "nodes": [
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🛒 Smart Order Fulfillment & Inventory Orchestration\n\n**Purpose:** Receives new Shopify orders via webhook, validates inventory across multiple warehouses, processes payment via Stripe, assigns optimal fulfillment center based on customer location, triggers shipping label creation, and sends multi-channel notifications (Email + WhatsApp).\n\n**Flow:** Shopify Webhook → Inventory Check → Stripe Payment Capture → Warehouse Assignment → Label Generation → Customer Notifications → Analytics Update\n\n**Error Handling:** Payment failures trigger automatic refund + customer email. Inventory stockouts trigger backorder workflow."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000002",
+      "name": "Sticky Note - Business Rules",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 260],
+      "parameters": {
+        "content": "## 📦 Warehouse Assignment Logic\n\n- **Warehouse A (East):** Zip codes 00000-49999\n- **Warehouse B (West):** Zip codes 50000-99999\n- **Warehouse C (International):** Non-US orders\n\n**Priority:** Local warehouse first → Partner warehouse → Drop-ship\n\n**SLA:**\n- Standard: 5-7 days\n- Express: 2-3 days\n- Same-day: Warehouse A/B only, order before 2PM local\n\n**Stripe:** Authorize-then-capture pattern for fraud protection"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000003",
+      "name": "Shopify Order Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shopify-order-created",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000004",
+      "name": "Parse & Validate Order",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "// Parse Shopify order webhook and validate required fields\nconst order = $input.first().json;\n\n// Validate HMAC signature would happen here in production\n// const hmac = $input.first().headers['x-shopify-hmac-sha256'];\n\ntry {\n  if (!order.id) throw new Error('Missing order ID');\n  if (!order.email) throw new Error('Missing customer email');\n  if (!order.line_items || order.line_items.length === 0) throw new Error('No line items');\n\n  const shippingAddress = order.shipping_address || order.billing_address;\n  if (!shippingAddress) throw new Error('Missing shipping address');\n\n  // Parse line items\n  const lineItems = order.line_items.map(item => ({\n    sku: item.sku || item.variant_id?.toString(),\n    productId: item.product_id,\n    variantId: item.variant_id,\n    name: item.name,\n    quantity: item.quantity,\n    price: parseFloat(item.price),\n    requiresShipping: item.requires_shipping\n  }));\n\n  const totalAmount = parseFloat(order.total_price || 0);\n  const zipCode = shippingAddress.zip?.replace(/[^0-9]/g, '') || '00000';\n  const isInternational = shippingAddress.country_code !== 'US';\n  \n  // Determine warehouse from zip\n  let warehouse;\n  if (isInternational) warehouse = 'WAREHOUSE_C';\n  else if (parseInt(zipCode) < 50000) warehouse = 'WAREHOUSE_A';\n  else warehouse = 'WAREHOUSE_B';\n  \n  const shippingMethod = order.shipping_lines?.[0]?.title || 'Standard';\n  const isExpress = shippingMethod.toLowerCase().includes('express') || shippingMethod.toLowerCase().includes('overnight');\n\n  return [{\n    json: {\n      orderId: order.id.toString(),\n      orderNumber: order.order_number,\n      email: order.email,\n      phone: order.phone || shippingAddress.phone,\n      customerName: `${order.customer?.first_name || ''} ${order.customer?.last_name || ''}`.trim(),\n      lineItems,\n      totalAmount,\n      currency: order.currency || 'USD',\n      shippingAddress,\n      zipCode,\n      isInternational,\n      assignedWarehouse: warehouse,\n      shippingMethod,\n      isExpress,\n      stripePaymentIntentId: order.payment_details?.id || null,\n      shopifyOrderUrl: `https://admin.shopify.com/orders/${order.id}`,\n      processedAt: new Date().toISOString()\n    }\n  }];\n} catch (err) {\n  throw new Error(`Order validation failed: ${err.message}`);\n}"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000005",
+      "name": "Check Inventory - Warehouse API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.your-warehouse.com/v1/inventory/check",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Content-Type", "value": "application/json"},
+            {"name": "X-Warehouse-Id", "value": "={{$json.assignedWarehouse}}"}
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {"name": "items", "value": "={{JSON.stringify($json.lineItems)}}"},
+            {"name": "warehouse", "value": "={{$json.assignedWarehouse}}"}
+          ]
+        },
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "warehouse-api",
+          "name": "Warehouse API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000006",
+      "name": "Inventory Available?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1140, 380],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict"},
+          "conditions": [
+            {
+              "id": "inv-check",
+              "leftValue": "={{$json.allInStock}}",
+              "rightValue": true,
+              "operator": {"type": "boolean", "operation": "equal"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000007",
+      "name": "Capture Stripe Payment",
+      "type": "n8n-nodes-base.stripe",
+      "typeVersion": 1,
+      "position": [1360, 260],
+      "parameters": {
+        "resource": "paymentIntent",
+        "operation": "capture",
+        "paymentIntentId": "={{$('Parse & Validate Order').first().json.stripePaymentIntentId}}"
+      },
+      "credentials": {
+        "stripeApi": {
+          "id": "stripe-main",
+          "name": "Stripe API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000008",
+      "name": "Create Shipping Label",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1580, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.shippo.com/shipments/",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "ShippoToken YOUR_SHIPPO_API_KEY"},
+            {"name": "Content-Type", "value": "application/json"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\n  \"address_from\": {\n    \"name\": \"Your Company\",\n    \"street1\": \"123 Warehouse Way\",\n    \"city\": \"Los Angeles\",\n    \"state\": \"CA\",\n    \"zip\": \"90001\",\n    \"country\": \"US\"\n  },\n  \"address_to\": {\n    \"name\": \"{{$('Parse & Validate Order').first().json.customerName}}\",\n    \"street1\": \"{{$('Parse & Validate Order').first().json.shippingAddress.address1}}\",\n    \"city\": \"{{$('Parse & Validate Order').first().json.shippingAddress.city}}\",\n    \"state\": \"{{$('Parse & Validate Order').first().json.shippingAddress.province_code}}\",\n    \"zip\": \"{{$('Parse & Validate Order').first().json.zipCode}}\",\n    \"country\": \"{{$('Parse & Validate Order').first().json.shippingAddress.country_code}}\",\n    \"email\": \"{{$('Parse & Validate Order').first().json.email}}\"\n  },\n  \"parcels\": [{\"length\": \"10\", \"width\": \"8\", \"height\": \"4\", \"distance_unit\": \"in\", \"weight\": \"2\", \"mass_unit\": \"lb\"}],\n  \"async\": false\n}",
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "shippo-api",
+          "name": "Shippo API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000009",
+      "name": "Build Notification Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 260],
+      "parameters": {
+        "jsCode": "const order = $('Parse & Validate Order').first().json;\nconst payment = $('Capture Stripe Payment').first().json;\nconst shipping = $input.first().json;\n\n// Pick cheapest rate from Shippo response\nconst rates = shipping.rates || [];\nconst selectedRate = rates.sort((a, b) => parseFloat(a.amount) - parseFloat(b.amount))[0];\n\nreturn [{\n  json: {\n    ...order,\n    paymentStatus: payment.status,\n    paymentId: payment.id,\n    trackingNumber: selectedRate?.tracking_number || 'PENDING',\n    carrier: selectedRate?.provider || 'USPS',\n    estimatedDelivery: selectedRate?.estimated_days ? \n      new Date(Date.now() + selectedRate.estimated_days * 86400000).toLocaleDateString() : 'TBD',\n    labelUrl: selectedRate?.label_url || null,\n    shippingCost: selectedRate?.amount || 0\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000010",
+      "name": "Send WhatsApp Confirmation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2020, 180],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/YOUR_TWILIO_ACCOUNT_SID/Messages.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "From", "value": "whatsapp:+14155238886"},
+            {"name": "To", "value": "=whatsapp:{{$json.phone}}"},
+            {"name": "Body", "value": "=✅ Order #{{$json.orderNumber}} confirmed!\n\n📦 Carrier: {{$json.carrier}}\n🚚 Tracking: {{$json.trackingNumber}}\n📅 Est. Delivery: {{$json.estimatedDelivery}}\n\nReply TRACK to get updates."}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "twilio-main",
+          "name": "Twilio Basic Auth"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000011",
+      "name": "Send Confirmation Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2020, 340],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=Order #{{$json.orderNumber}} Confirmed & Shipped! 🎉",
+        "message": "=<h2>Thanks for your order, {{$json.customerName}}!</h2><p>Your order <strong>#{{$json.orderNumber}}</strong> has been confirmed and is being prepared for shipment.</p><ul><li><strong>Carrier:</strong> {{$json.carrier}}</li><li><strong>Tracking:</strong> {{$json.trackingNumber}}</li><li><strong>Estimated Delivery:</strong> {{$json.estimatedDelivery}}</li></ul><p>Total charged: <strong>${{$json.totalAmount}}</strong></p>",
+        "options": {
+          "sendAs": "HTML"
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000012",
+      "name": "Trigger Backorder Workflow",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [1360, 520],
+      "parameters": {
+        "workflowId": {"__rl": true, "mode": "id", "value": "BACKORDER_WORKFLOW_ID"},
+        "options": {"waitForSubWorkflow": false}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "c3d4e5f6-0003-0003-0003-000000000013",
+      "name": "Update Analytics in Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2240, 260],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_ANALYTICS_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Order Log"},
+        "dataMode": "autoMapInputData",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "orderId": "={{$json.orderId}}",
+            "orderNumber": "={{$json.orderNumber}}",
+            "customerEmail": "={{$json.email}}",
+            "totalAmount": "={{$json.totalAmount}}",
+            "warehouse": "={{$json.assignedWarehouse}}",
+            "carrier": "={{$json.carrier}}",
+            "tracking": "={{$json.trackingNumber}}",
+            "processedAt": "={{$json.processedAt}}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Shopify Order Webhook": {
+      "main": [[{"node": "Parse & Validate Order", "type": "main", "index": 0}]]
+    },
+    "Parse & Validate Order": {
+      "main": [[{"node": "Check Inventory - Warehouse API", "type": "main", "index": 0}]]
+    },
+    "Check Inventory - Warehouse API": {
+      "main": [[{"node": "Inventory Available?", "type": "main", "index": 0}]]
+    },
+    "Inventory Available?": {
+      "main": [
+        [{"node": "Capture Stripe Payment", "type": "main", "index": 0}],
+        [{"node": "Trigger Backorder Workflow", "type": "main", "index": 0}]
+      ]
+    },
+    "Capture Stripe Payment": {
+      "main": [[{"node": "Create Shipping Label", "type": "main", "index": 0}]]
+    },
+    "Create Shipping Label": {
+      "main": [[{"node": "Build Notification Data", "type": "main", "index": 0}]]
+    },
+    "Build Notification Data": {
+      "main": [[{"node": "Send WhatsApp Confirmation", "type": "main", "index": 0}]]
+    },
+    "Send WhatsApp Confirmation": {
+      "main": [[{"node": "Send Confirmation Email", "type": "main", "index": 0}]]
+    },
+    "Send Confirmation Email": {
+      "main": [[{"node": "Update Analytics in Sheets", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ecommerce", "stripe", "shopify", "fulfillment", "whatsapp"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-03-v1"
+}

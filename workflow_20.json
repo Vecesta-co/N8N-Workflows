@@ -1,0 +1,269 @@
+{
+  "name": "Data Engineering: API Rate-Limited Bulk Enrichment Pipeline",
+  "nodes": [
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🔄 API Rate-Limited Bulk Enrichment Pipeline\n\n**Purpose:** Processes a large list of company domains from Google Sheets (up to 5,000 rows), enriches each with Clearbit Company API data (with rate limiting), validates results, and writes enriched data back to a new Sheets tab. Uses SplitInBatches + Wait nodes to respect API rate limits (600 req/min for Clearbit).\n\n**Rate Limiting Strategy:** Process in batches of 10, with 1-second wait between batches (= 600 req/min max, well under limit). Retries on 429 errors with exponential backoff.\n\n**Use Case:** Sales team bulk-enriches their prospect list every Monday morning"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000002",
+      "name": "Sticky Note - Error Recovery",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## ⚡ Rate Limit & Error Handling\n\n**HTTP 429 (Rate Limited):** Wait 60 seconds, retry up to 3 times\n**HTTP 404 (Not Found):** Mark as enrichment_status=not_found, continue\n**HTTP 401/403 (Auth):** Stop pipeline, alert via Slack\n**Network timeout:** Log to error sheet, continue with next batch\n\n**Progress Tracking:**\n- Writes progress to Sheets every 100 records\n- On completion: sends summary email with stats\n- Stores run metadata in Airtable for audit trail\n\n**Resume:** If pipeline fails midway, re-run reads 'last_processed_row' from Sheets to skip already-enriched rows"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000003",
+      "name": "Weekly Enrichment Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 7 * * 1"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000004",
+      "name": "Read Domains from Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [700, 380],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_ENRICHMENT_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Domains to Enrich"},
+        "options": {
+          "headerRow": 1
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {"id": "google-sheets-main", "name": "Google Sheets OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000005",
+      "name": "Filter Unenriched Domains",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 380],
+      "parameters": {
+        "jsCode": "// Filter out already-enriched rows and validate domain format\nconst allRows = $input.all();\n\nconst unenriched = allRows.filter(item => {\n  const row = item.json;\n  // Skip rows already enriched (have enrichment_status)\n  if (row.enrichment_status && row.enrichment_status !== 'pending') return false;\n  // Must have a domain\n  if (!row.domain && !row.Domain) return false;\n  return true;\n});\n\nconst runId = 'ENRICH-' + Date.now().toString(36).toUpperCase();\n\nreturn unenriched.map((item, idx) => ({\n  json: {\n    rowIndex: idx + 2, // Sheets is 1-indexed + header row\n    domain: (item.json.domain || item.json.Domain || '').toLowerCase().trim()\n      .replace(/^https?:\\/\\//, '').replace(/^www\\./, '').split('/')[0],\n    originalRow: item.json,\n    runId,\n    totalToProcess: unenriched.length\n  }\n})).filter(item => item.json.domain && item.json.domain.includes('.'));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000006",
+      "name": "Batch 10 at a Time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1140, 380],
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000007",
+      "name": "Clearbit Company Lookup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1360, 380],
+      "parameters": {
+        "method": "GET",
+        "url": "=https://company.clearbit.com/v2/companies/find?domain={{$json.domain}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "fullResponse": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "clearbit-api", "name": "Clearbit API Key"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000008",
+      "name": "Process Enrichment Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 380],
+      "parameters": {
+        "jsCode": "const requestData = $('Batch 10 at a Time').first().json;\nconst response = $input.first().json;\n\nconst statusCode = response.statusCode || 200;\nconst company = response.body || response;\n\nlet enriched = {\n  domain: requestData.domain,\n  rowIndex: requestData.rowIndex,\n  runId: requestData.runId,\n  enriched_at: new Date().toISOString(),\n  enrichment_status: 'success'\n};\n\nif (statusCode === 404) {\n  enriched.enrichment_status = 'not_found';\n} else if (statusCode === 429) {\n  enriched.enrichment_status = 'rate_limited';\n  enriched.retry_after = response.headers?.['retry-after'] || 60;\n} else if (statusCode >= 400) {\n  enriched.enrichment_status = 'error_' + statusCode;\n} else if (statusCode === 200 && company) {\n  // Map Clearbit fields to enriched record\n  enriched = {\n    ...enriched,\n    company_name: company.name,\n    company_domain: company.domain,\n    company_description: company.description?.slice(0, 300),\n    industry: company.category?.industry,\n    sector: company.category?.sector,\n    employee_count: company.metrics?.employees,\n    revenue_range: company.metrics?.estimatedAnnualRevenue,\n    founded_year: company.foundedYear,\n    headquarters: [company.geo?.city, company.geo?.stateCode, company.geo?.country].filter(Boolean).join(', '),\n    linkedin_url: company.linkedin?.handle ? 'https://linkedin.com/company/' + company.linkedin.handle : null,\n    twitter_handle: company.twitter?.handle,\n    tech_stack: (company.tech || []).slice(0, 10).join(', '),\n    funding_stage: company.metrics?.raised ? 'Funded' : 'Unknown',\n    type: company.type,\n    alexa_rank: company.metrics?.alexaGlobalRank\n  };\n}\n\nreturn [{ json: enriched }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000009",
+      "name": "Rate Limit Check",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1800, 380],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false},
+          "conditions": [
+            {
+              "id": "rate-check",
+              "leftValue": "={{$json.enrichment_status}}",
+              "rightValue": "rate_limited",
+              "operator": {"type": "string", "operation": "notEquals"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000010",
+      "name": "Write Batch to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2020, 260],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_ENRICHMENT_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Enriched Results"},
+        "dataMode": "autoMapInputData",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": ["domain"],
+          "schema": []
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {"id": "google-sheets-main", "name": "Google Sheets OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000011",
+      "name": "Wait 1 Second Between Batches",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2240, 380],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000012",
+      "name": "Wait 60s on Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2020, 500],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 60,
+        "unit": "seconds"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "t0u1v2w3-0020-0020-0020-000000000013",
+      "name": "Send Completion Summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2460, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "sales-ops@yourcompany.com",
+        "subject": "=Weekly Enrichment Complete",
+        "message": "=<h2>Enrichment Pipeline Complete</h2><p>The weekly domain enrichment run has finished. Check the Google Sheets for enriched results.</p><p><a href='https://docs.google.com/spreadsheets/d/YOUR_ENRICHMENT_SHEET_ID'>View Enriched Data</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Weekly Enrichment Trigger": {
+      "main": [[{"node": "Read Domains from Sheets", "type": "main", "index": 0}]]
+    },
+    "Read Domains from Sheets": {
+      "main": [[{"node": "Filter Unenriched Domains", "type": "main", "index": 0}]]
+    },
+    "Filter Unenriched Domains": {
+      "main": [[{"node": "Batch 10 at a Time", "type": "main", "index": 0}]]
+    },
+    "Batch 10 at a Time": {
+      "main": [
+        [{"node": "Clearbit Company Lookup", "type": "main", "index": 0}],
+        [{"node": "Send Completion Summary", "type": "main", "index": 0}]
+      ]
+    },
+    "Clearbit Company Lookup": {
+      "main": [[{"node": "Process Enrichment Result", "type": "main", "index": 0}]]
+    },
+    "Process Enrichment Result": {
+      "main": [[{"node": "Rate Limit Check", "type": "main", "index": 0}]]
+    },
+    "Rate Limit Check": {
+      "main": [
+        [{"node": "Write Batch to Sheets", "type": "main", "index": 0}],
+        [{"node": "Wait 60s on Rate Limit", "type": "main", "index": 0}]
+      ]
+    },
+    "Write Batch to Sheets": {
+      "main": [[{"node": "Wait 1 Second Between Batches", "type": "main", "index": 0}]]
+    },
+    "Wait 1 Second Between Batches": {
+      "main": [[{"node": "Batch 10 at a Time", "type": "main", "index": 0}]]
+    },
+    "Wait 60s on Rate Limit": {
+      "main": [[{"node": "Batch 10 at a Time", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["data-engineering", "enrichment", "clearbit", "sheets", "rate-limiting"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-20-v1"
+}

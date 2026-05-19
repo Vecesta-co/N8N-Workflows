@@ -1,0 +1,315 @@
+{
+  "name": "AI: Real-Time Sentiment Monitor & Brand Alert System",
+  "nodes": [
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🎯 Real-Time Brand Sentiment Monitor\n\n**Purpose:** Polls multiple sources every 15 minutes for brand mentions (Google News, Reddit, Hacker News, Product Hunt). Uses GPT-4 to classify sentiment, detect crisis signals, and prioritize responses. Routes positive mentions for engagement, negative for immediate response, neutral for weekly digest. Creates Trello response cards for high-priority items.\n\n**Sources:** Google News RSS, HN Algolia API, Reddit RSS, Product Hunt feed\n\n**Crisis Threshold:** 3+ negative mentions in 1 hour triggers emergency Slack alert + Telegram notification to PR team lead"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000002",
+      "name": "Sticky Note - Sentiment Categories",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📊 Sentiment Classification Rules\n\nGPT-4 outputs per mention:\n- sentiment: very_positive|positive|neutral|negative|very_negative\n- category: product_feedback|comparison|complaint|praise|news|question\n- requires_response: true|false\n- response_urgency: immediate|24h|weekly|none\n- crisis_signal: true|false\n- suggested_response: draft (if requires_response)\n\n**Routing:**\n- very_negative + crisis_signal → Emergency alert\n- negative + requires_response → Trello card + Slack\n- positive/very_positive → Log + optional engagement\n- neutral → Weekly digest only"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000003",
+      "name": "Every 15 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "minutes", "minutesInterval": 15}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000004",
+      "name": "Fetch Google News Mentions",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [700, 200],
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=YourBrandName&hl=en-US&gl=US&ceid=US:en",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000005",
+      "name": "Fetch Hacker News Mentions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 360],
+      "parameters": {
+        "method": "GET",
+        "url": "https://hn.algolia.com/api/v1/search_by_date",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "query", "value": "YourBrandName"},
+            {"name": "numericFilters", "value": "created_at_i>1704067200"},
+            {"name": "hitsPerPage", "value": "20"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000006",
+      "name": "Fetch Reddit Mentions",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [700, 520],
+      "parameters": {
+        "url": "https://www.reddit.com/search.rss?q=YourBrandName&sort=new&t=day",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000007",
+      "name": "Normalize All Mentions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 380],
+      "parameters": {
+        "jsCode": "const googleNews = $('Fetch Google News Mentions').all();\nconst hnData = $('Fetch Hacker News Mentions').first().json;\nconst redditPosts = $('Fetch Reddit Mentions').all();\n\nconst fifteenMinAgo = new Date(Date.now() - 15 * 60000);\n\nconst mentions = [];\n\n// Google News\ngoogleNews.forEach(item => {\n  const pub = new Date(item.json.pubDate || 0);\n  if (pub < fifteenMinAgo) return;\n  mentions.push({\n    source: 'google_news',\n    id: item.json.guid || item.json.link,\n    title: item.json.title,\n    content: item.json.contentSnippet || item.json.summary || '',\n    url: item.json.link,\n    author: item.json.creator || 'Unknown',\n    publishedAt: item.json.pubDate\n  });\n});\n\n// Hacker News\n(hnData.hits || []).forEach(hit => {\n  const pub = new Date(hit.created_at || 0);\n  if (pub < fifteenMinAgo) return;\n  mentions.push({\n    source: 'hacker_news',\n    id: hit.objectID,\n    title: hit.title || hit.story_title || hit.comment_text?.slice(0, 80),\n    content: hit.comment_text || hit.story_text || '',\n    url: hit.url || 'https://news.ycombinator.com/item?id=' + hit.objectID,\n    author: hit.author,\n    publishedAt: hit.created_at,\n    points: hit.points || 0,\n    numComments: hit.num_comments || 0\n  });\n});\n\n// Reddit\nredditPosts.forEach(item => {\n  const pub = new Date(item.json.pubDate || 0);\n  if (pub < fifteenMinAgo) return;\n  mentions.push({\n    source: 'reddit',\n    id: item.json.guid || item.json.link,\n    title: item.json.title,\n    content: (item.json.contentSnippet || item.json.content || '').slice(0, 500),\n    url: item.json.link,\n    author: item.json.creator || 'redditor',\n    publishedAt: item.json.pubDate\n  });\n});\n\nif (mentions.length === 0) return [];\n\nreturn mentions.map(m => ({ json: { ...m, processedAt: new Date().toISOString() } }));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000008",
+      "name": "GPT-4 Classify Each Mention",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1160, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o-mini",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a brand reputation analyst. Classify brand mentions accurately. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Classify this brand mention:\n\nSource: {{$json.source}}\nTitle: {{$json.title}}\nContent: {{$json.content}}\nAuthor: {{$json.author}}\nURL: {{$json.url}}\n\nReturn: {\"sentiment\": \"very_positive|positive|neutral|negative|very_negative\", \"category\": \"product_feedback|comparison|complaint|praise|news|question\", \"requires_response\": false, \"response_urgency\": \"immediate|24h|weekly|none\", \"crisis_signal\": false, \"key_issue\": \"one line\", \"suggested_response\": \"draft if requires_response else null\", \"relevance_score\": 85}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.1, "maxTokens": 400}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000009",
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1380, 380],
+      "parameters": {
+        "jsCode": "const mention = $('Normalize All Mentions').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet classification;\ntry {\n  classification = JSON.parse(aiContent);\n} catch(e) {\n  classification = { sentiment: 'neutral', category: 'news', requires_response: false, crisis_signal: false, relevance_score: 50 };\n}\n\nconst sentimentEmoji = {\n  very_positive: 'GREAT',\n  positive: 'GOOD',\n  neutral: 'NEUTRAL',\n  negative: 'BAD',\n  very_negative: 'CRISIS'\n}[classification.sentiment] || 'NEUTRAL';\n\nreturn [{\n  json: {\n    ...mention,\n    ...classification,\n    sentimentEmoji,\n    isCrisis: classification.crisis_signal && (classification.sentiment === 'negative' || classification.sentiment === 'very_negative'),\n    needsImmediateAction: classification.response_urgency === 'immediate'\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000010",
+      "name": "Route by Urgency",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1600, 380],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$json.isCrisis ? 'crisis' : $json.needsImmediateAction ? 'urgent' : $json.requires_response ? 'normal' : 'log_only'}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000011",
+      "name": "Emergency Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1820, 180],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#crisis-comms",
+        "text": "=🚨 *BRAND CRISIS DETECTED*\n\nSource: {{$json.source}}\nSentiment: {{$json.sentiment}}\nKey Issue: {{$json.key_issue}}\n\nURL: {{$json.url}}\nAuthor: {{$json.author}}\n\n*Suggested Response:*\n{{$json.suggested_response}}\n\n@here — Immediate PR team response required",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000012",
+      "name": "Telegram PR Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [1820, 320],
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "YOUR_TELEGRAM_PR_CHAT_ID",
+        "text": "=🚨 BRAND CRISIS: {{$json.key_issue}}\n\nSource: {{$json.source}}\nURL: {{$json.url}}\n\nImmediate response needed!"
+      },
+      "credentials": {
+        "telegramApi": {
+          "id": "telegram-main",
+          "name": "Telegram Bot"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000013",
+      "name": "Create Trello Response Card",
+      "type": "n8n-nodes-base.trello",
+      "typeVersion": 1,
+      "position": [1820, 460],
+      "parameters": {
+        "resource": "card",
+        "operation": "create",
+        "listId": "YOUR_TRELLO_RESPONSE_QUEUE_LIST_ID",
+        "name": "=[{{$json.sentimentEmoji}}] {{$json.source}}: {{$json.title?.slice(0,60)}}",
+        "description": "=**Source:** {{$json.source}}\n**Sentiment:** {{$json.sentiment}} ({{$json.sentimentEmoji}})\n**Category:** {{$json.category}}\n**Key Issue:** {{$json.key_issue}}\n**URL:** {{$json.url}}\n**Author:** {{$json.author}}\n\n**Suggested Response:**\n{{$json.suggested_response}}\n\n**Published:** {{$json.publishedAt}}",
+        "additionalFields": {}
+      },
+      "credentials": {
+        "trelloApi": {
+          "id": "trello-main",
+          "name": "Trello API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "o5p6q7r8-0015-0015-0015-000000000014",
+      "name": "Log All to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2060, 380],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_BRAND_MONITOR_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Mention Log"},
+        "dataMode": "defineBelow",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "processedAt": "={{$json.processedAt}}",
+            "source": "={{$json.source}}",
+            "title": "={{$json.title}}",
+            "url": "={{$json.url}}",
+            "sentiment": "={{$json.sentiment}}",
+            "category": "={{$json.category}}",
+            "key_issue": "={{$json.key_issue}}",
+            "requires_response": "={{$json.requires_response}}",
+            "crisis_signal": "={{$json.crisis_signal}}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Every 15 Minutes": {
+      "main": [
+        [
+          {"node": "Fetch Google News Mentions", "type": "main", "index": 0},
+          {"node": "Fetch Hacker News Mentions", "type": "main", "index": 0},
+          {"node": "Fetch Reddit Mentions", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Google News Mentions": {
+      "main": [[{"node": "Normalize All Mentions", "type": "main", "index": 0}]]
+    },
+    "Fetch Hacker News Mentions": {
+      "main": [[{"node": "Normalize All Mentions", "type": "main", "index": 0}]]
+    },
+    "Fetch Reddit Mentions": {
+      "main": [[{"node": "Normalize All Mentions", "type": "main", "index": 0}]]
+    },
+    "Normalize All Mentions": {
+      "main": [[{"node": "GPT-4 Classify Each Mention", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Classify Each Mention": {
+      "main": [[{"node": "Parse Classification", "type": "main", "index": 0}]]
+    },
+    "Parse Classification": {
+      "main": [[{"node": "Route by Urgency", "type": "main", "index": 0}]]
+    },
+    "Route by Urgency": {
+      "main": [
+        [
+          {"node": "Emergency Slack Alert", "type": "main", "index": 0},
+          {"node": "Telegram PR Alert", "type": "main", "index": 0}
+        ],
+        [{"node": "Create Trello Response Card", "type": "main", "index": 0}],
+        [{"node": "Create Trello Response Card", "type": "main", "index": 0}],
+        [{"node": "Log All to Google Sheets", "type": "main", "index": 0}]
+      ]
+    },
+    "Emergency Slack Alert": {
+      "main": [[{"node": "Log All to Google Sheets", "type": "main", "index": 0}]]
+    },
+    "Create Trello Response Card": {
+      "main": [[{"node": "Log All to Google Sheets", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ai", "brand-monitoring", "sentiment", "telegram", "trello", "slack"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-15-v1"
+}

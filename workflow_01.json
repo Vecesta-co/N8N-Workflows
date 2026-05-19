@@ -1,0 +1,407 @@
+{
+  "name": "Marketing: AI Lead Scoring & CRM Enrichment",
+  "nodes": [
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🎯 AI Lead Scoring & CRM Enrichment\n\n**Purpose:** Collects new leads from Typeform submissions, enriches them via Clearbit API, scores them using OpenAI GPT-4, then routes high/medium/low scores to different HubSpot pipelines and sends Slack alerts for hot leads.\n\n**Trigger:** Typeform webhook → Clearbit enrichment → GPT-4 scoring → HubSpot CRM → Slack notification\n\n**Owner:** Marketing Ops Team\n**SLA:** Process within 5 minutes of form submission"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000002",
+      "name": "Sticky Note - Logic",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 220],
+      "parameters": {
+        "content": "## 🔀 Scoring Logic\n\n**Score Bands:**\n- 80-100 → HOT LEAD → Sales pipeline + immediate Slack DM to SDR\n- 50-79  → WARM LEAD → Marketing nurture pipeline\n- 0-49   → COLD LEAD → Low-priority drip sequence\n\n**AI Prompt:** GPT-4 evaluates: company size, industry, job title, intent signals, tech stack fit\n\n**Error Handling:** Failed enrichments use raw form data only; errors logged to Google Sheets audit trail"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000003",
+      "name": "Typeform Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 350],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "typeform-lead-intake",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000004",
+      "name": "Extract Form Fields",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 350],
+      "parameters": {
+        "jsCode": "// Extract and normalize Typeform submission fields\nconst body = $input.first().json.body || $input.first().json;\nconst answers = body.form_response?.answers || [];\nconst definitions = body.form_response?.definition?.fields || [];\n\n// Build field map from definitions\nconst fieldMap = {};\ndefinitions.forEach(f => { fieldMap[f.id] = f.title; });\n\n// Parse answers into a clean object\nconst fields = {};\nanswers.forEach(answer => {\n  const label = fieldMap[answer.field.id] || answer.field.id;\n  if (answer.type === 'text' || answer.type === 'email') {\n    fields[label] = answer.text || answer.email;\n  } else if (answer.type === 'choice') {\n    fields[label] = answer.choice?.label;\n  } else if (answer.type === 'number') {\n    fields[label] = answer.number;\n  }\n});\n\n// Validate required fields\nconst required = ['Email', 'Company Name', 'Full Name'];\nfor (const req of required) {\n  if (!fields[req]) throw new Error(`Missing required field: ${req}`);\n}\n\nreturn [{\n  json: {\n    email: fields['Email'] || fields['Work Email'],\n    fullName: fields['Full Name'] || fields['Name'],\n    company: fields['Company Name'] || fields['Company'],\n    jobTitle: fields['Job Title'] || fields['Role'],\n    employeeCount: fields['Company Size'] || 'Unknown',\n    industry: fields['Industry'] || 'Unknown',\n    useCase: fields['Primary Use Case'] || '',\n    submittedAt: body.form_response?.submitted_at || new Date().toISOString(),\n    formId: body.form_response?.form_id\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000005",
+      "name": "Enrich via Clearbit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 350],
+      "parameters": {
+        "method": "GET",
+        "url": "https://person.clearbit.com/v2/combined/find",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "email", "value": "={{$json.email}}"}
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "clearbit-api",
+          "name": "Clearbit API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000006",
+      "name": "Merge Lead + Enrichment",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 350],
+      "parameters": {
+        "jsCode": "// Merge Typeform data with Clearbit enrichment\nconst lead = $('Extract Form Fields').first().json;\nconst enrichment = $input.first().json;\n\n// Clearbit may return 404 or 422 for unknown emails\nconst cbPerson = enrichment.person || {};\nconst cbCompany = enrichment.company || {};\n\nconst enrichedLead = {\n  ...lead,\n  // Override with richer Clearbit data if available\n  fullName: cbPerson.name?.fullName || lead.fullName,\n  jobTitle: cbPerson.employment?.title || lead.jobTitle,\n  seniority: cbPerson.employment?.seniority || 'unknown',\n  linkedinHandle: cbPerson.linkedin?.handle || null,\n  twitterHandle: cbPerson.twitter?.handle || null,\n  // Company enrichment\n  companyDomain: cbCompany.domain || lead.email.split('@')[1],\n  companyEmployees: cbCompany.metrics?.employees || lead.employeeCount,\n  companyFunding: cbCompany.metrics?.estimatedAnnualRevenue || 'unknown',\n  companyTechStack: (cbCompany.tech || []).join(', '),\n  companyIndustry: cbCompany.category?.industry || lead.industry,\n  // Metadata\n  enrichedAt: new Date().toISOString(),\n  enrichmentSource: Object.keys(cbPerson).length > 0 ? 'clearbit' : 'form_only'\n};\n\nreturn [{ json: enrichedLead }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000007",
+      "name": "GPT-4 Lead Scoring",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 350],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert B2B SaaS sales qualification AI. Score leads from 0-100 and return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Score this lead from 0-100 based on ICP fit for a B2B SaaS product targeting mid-market tech companies:\n\nName: {{$json.fullName}}\nTitle: {{$json.jobTitle}}\nSeniority: {{$json.seniority}}\nCompany: {{$json.company}}\nIndustry: {{$json.companyIndustry}}\nEmployees: {{$json.companyEmployees}}\nFunding/Revenue: {{$json.companyFunding}}\nTech Stack: {{$json.companyTechStack}}\nUse Case: {{$json.useCase}}\n\nReturn JSON: {\"score\": number, \"band\": \"hot|warm|cold\", \"reasoning\": \"string\", \"recommended_action\": \"string\", \"icp_signals\": [\"string\"]}"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.2,
+          "maxTokens": 500
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000008",
+      "name": "Parse AI Score",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 350],
+      "parameters": {
+        "jsCode": "// Parse GPT-4 JSON response and merge with lead data\nconst lead = $('Merge Lead + Enrichment').first().json;\nconst aiResponse = $input.first().json.message?.content || $input.first().json.choices?.[0]?.message?.content || '{}';\n\nlet scoring;\ntry {\n  // Extract JSON from response (handle markdown code blocks)\n  const jsonMatch = aiResponse.match(/```json\\n?([\\s\\S]*?)\\n?```/) || \n                    aiResponse.match(/({[\\s\\S]*})/);\n  const jsonStr = jsonMatch ? jsonMatch[1] || jsonMatch[0] : aiResponse;\n  scoring = JSON.parse(jsonStr.trim());\n} catch (e) {\n  // Fallback scoring if AI response malformed\n  scoring = { score: 25, band: 'cold', reasoning: 'Parse error - defaulting to cold', recommended_action: 'Manual review required', icp_signals: [] };\n}\n\n// Validate score range\nscoring.score = Math.min(100, Math.max(0, Number(scoring.score) || 0));\n\n// Re-derive band from score in case AI made a mistake\nif (scoring.score >= 80) scoring.band = 'hot';\nelse if (scoring.score >= 50) scoring.band = 'warm';\nelse scoring.band = 'cold';\n\nreturn [{ json: { ...lead, aiScore: scoring.score, scoreBand: scoring.band, scoreReasoning: scoring.reasoning, recommendedAction: scoring.recommended_action, icpSignals: scoring.icp_signals } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000009",
+      "name": "Route by Score Band",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1800, 350],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$json.scoreBand}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000010",
+      "name": "Create HOT Lead in HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [2020, 200],
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "firstName": "={{$json.fullName.split(' ')[0]}}",
+          "lastName": "={{$json.fullName.split(' ').slice(1).join(' ')}}",
+          "jobtitle": "={{$json.jobTitle}}",
+          "company": "={{$json.company}}",
+          "lifecyclestage": "salesqualifiedlead",
+          "hs_lead_status": "IN_PROGRESS",
+          "customFields": {
+            "customField": [
+              {"name": "ai_lead_score", "value": "={{$json.aiScore}}"},
+              {"name": "ai_score_band", "value": "={{$json.scoreBand}}"},
+              {"name": "ai_score_reasoning", "value": "={{$json.scoreReasoning}}"}
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-main",
+          "name": "HubSpot API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000011",
+      "name": "Create WARM Lead in HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [2020, 380],
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "firstName": "={{$json.fullName.split(' ')[0]}}",
+          "lastName": "={{$json.fullName.split(' ').slice(1).join(' ')}}",
+          "jobtitle": "={{$json.jobTitle}}",
+          "company": "={{$json.company}}",
+          "lifecyclestage": "marketingqualifiedlead",
+          "hs_lead_status": "NEW",
+          "customFields": {
+            "customField": [
+              {"name": "ai_lead_score", "value": "={{$json.aiScore}}"},
+              {"name": "ai_score_band", "value": "={{$json.scoreBand}}"}
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-main",
+          "name": "HubSpot API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000012",
+      "name": "Create COLD Lead in HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [2020, 560],
+      "parameters": {
+        "resource": "contact",
+        "operation": "upsert",
+        "email": "={{$json.email}}",
+        "additionalFields": {
+          "firstName": "={{$json.fullName.split(' ')[0]}}",
+          "lastName": "={{$json.fullName.split(' ').slice(1).join(' ')}}",
+          "jobtitle": "={{$json.jobTitle}}",
+          "company": "={{$json.company}}",
+          "lifecyclestage": "lead",
+          "hs_lead_status": "UNQUALIFIED",
+          "customFields": {
+            "customField": [
+              {"name": "ai_lead_score", "value": "={{$json.aiScore}}"},
+              {"name": "ai_score_band", "value": "={{$json.scoreBand}}"}
+            ]
+          }
+        }
+      },
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-main",
+          "name": "HubSpot API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000013",
+      "name": "Slack HOT Lead Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2240, 200],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#hot-leads",
+        "text": "=🔥 *HOT LEAD ALERT* — Score: {{$json.aiScore}}/100\n\n*Name:* {{$json.fullName}}\n*Title:* {{$json.jobTitle}} @ {{$json.company}}\n*Email:* {{$json.email}}\n*Employees:* {{$json.companyEmployees}}\n*Industry:* {{$json.companyIndustry}}\n\n*AI Reasoning:* {{$json.scoreReasoning}}\n\n*Recommended Action:* {{$json.recommendedAction}}\n\n👉 <https://app.hubspot.com/contacts|View in HubSpot>",
+        "otherOptions": {
+          "unfurl_links": false
+        }
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000014",
+      "name": "Log All Leads to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [2460, 380],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Lead Scoring Log"},
+        "dataMode": "autoMapInputData",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": ["email"],
+          "schema": []
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000015",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [480, 600],
+      "parameters": {},
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a1b2c3d4-0001-0001-0001-000000000016",
+      "name": "Log Error to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [700, 600],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_GOOGLE_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "Error Log"},
+        "dataMode": "autoMapInputData",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{new Date().toISOString()}}",
+            "workflow": "AI Lead Scoring",
+            "error": "={{$json.error.message}}",
+            "node": "={{$json.error.node.name}}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Typeform Webhook": {
+      "main": [[{"node": "Extract Form Fields", "type": "main", "index": 0}]]
+    },
+    "Extract Form Fields": {
+      "main": [[{"node": "Enrich via Clearbit", "type": "main", "index": 0}]]
+    },
+    "Enrich via Clearbit": {
+      "main": [[{"node": "Merge Lead + Enrichment", "type": "main", "index": 0}]]
+    },
+    "Merge Lead + Enrichment": {
+      "main": [[{"node": "GPT-4 Lead Scoring", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Lead Scoring": {
+      "main": [[{"node": "Parse AI Score", "type": "main", "index": 0}]]
+    },
+    "Parse AI Score": {
+      "main": [[{"node": "Route by Score Band", "type": "main", "index": 0}]]
+    },
+    "Route by Score Band": {
+      "main": [
+        [{"node": "Create HOT Lead in HubSpot", "type": "main", "index": 0}],
+        [{"node": "Create WARM Lead in HubSpot", "type": "main", "index": 0}],
+        [{"node": "Create COLD Lead in HubSpot", "type": "main", "index": 0}]
+      ]
+    },
+    "Create HOT Lead in HubSpot": {
+      "main": [[{"node": "Slack HOT Lead Alert", "type": "main", "index": 0}]]
+    },
+    "Slack HOT Lead Alert": {
+      "main": [[{"node": "Log All Leads to Google Sheets", "type": "main", "index": 0}]]
+    },
+    "Create WARM Lead in HubSpot": {
+      "main": [[{"node": "Log All Leads to Google Sheets", "type": "main", "index": 0}]]
+    },
+    "Create COLD Lead in HubSpot": {
+      "main": [[{"node": "Log All Leads to Google Sheets", "type": "main", "index": 0}]]
+    },
+    "Error Handler": {
+      "main": [[{"node": "Log Error to Sheets", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["marketing", "ai", "lead-scoring", "hubspot", "openai"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-01-v1"
+}

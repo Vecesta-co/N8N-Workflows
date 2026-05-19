@@ -1,0 +1,249 @@
+{
+  "name": "Finance: SaaS Revenue Recognition & MRR Dashboard Automation",
+  "nodes": [
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 💹 SaaS MRR Dashboard Automation\n\n**Purpose:** Calculates Monthly Recurring Revenue (MRR) and key SaaS metrics from Stripe subscription data. Runs on the 1st of each month: calculates New MRR, Expansion MRR, Churned MRR, Net MRR, and ARR. Detects churn events, runs cohort analysis, generates CFO report in Google Sheets, and posts executive summary to Slack.\n\n**Metrics Calculated:**\n- New MRR: Revenue from new subscriptions\n- Expansion MRR: Upgrades from existing customers\n- Churned MRR: Revenue lost from cancellations\n- Net New MRR = New + Expansion - Churned\n- ARR = Current MRR x 12, MRR Growth Rate %"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000002",
+      "name": "Sticky Note - Stripe Data Model",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📐 MRR Calculation Method\n\n**Source of Truth:** Stripe Subscriptions API\n\n**New MRR:** Subscriptions with `created` in current month, status = active\n**Expansion MRR:** Subscriptions where `plan.amount` increased vs prior month snapshot\n**Churned MRR:** Subscriptions with `canceled_at` in current month\n**Current MRR:** Sum of all active subscription monthly amounts\n\n**Normalization:**\n- Annual plans: divide by 12 for monthly equivalent\n- Trial plans excluded until converted\n- Multi-seat: quantity * unit_amount / 100\n\n**Historical snapshot** stored in Google Sheets for MoM comparison"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000003",
+      "name": "Monthly MRR Cron",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "rule": {
+          "interval": [{"field": "cronExpression", "expression": "0 6 1 * *"}]
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000004",
+      "name": "Set Date Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const now = new Date();\nconst currentMonth = now.getMonth();\nconst currentYear = now.getFullYear();\n\n// Previous month\nconst prevMonthDate = new Date(currentYear, currentMonth - 1, 1);\nconst prevMonth = prevMonthDate.getMonth();\nconst prevYear = prevMonthDate.getFullYear();\n\n// Unix timestamps for Stripe API\nconst monthStart = Math.floor(new Date(currentYear, currentMonth, 1).getTime() / 1000);\nconst monthEnd = Math.floor(now.getTime() / 1000);\nconst prevMonthStart = Math.floor(new Date(prevYear, prevMonth, 1).getTime() / 1000);\nconst prevMonthEnd = Math.floor(new Date(currentYear, currentMonth, 1).getTime() / 1000) - 1;\n\nconst monthLabel = prevMonthDate.toLocaleString('default', { month: 'long', year: 'numeric' });\n\nreturn [{\n  json: {\n    reportMonth: monthLabel,\n    currentMonthStart: monthStart,\n    currentMonthEnd: monthEnd,\n    prevMonthStart,\n    prevMonthEnd,\n    reportDate: now.toISOString().split('T')[0]\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000005",
+      "name": "Fetch All Active Subscriptions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "status", "value": "active"},
+            {"name": "limit", "value": "100"},
+            {"name": "expand[]", "value": "data.items.data.price"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "stripe-api-bearer",
+          "name": "Stripe API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000006",
+      "name": "Fetch Canceled Subscriptions This Month",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 440],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.stripe.com/v1/subscriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {"name": "status", "value": "canceled"},
+            {"name": "limit", "value": "100"},
+            {"name": "created[gte]", "value": "={{$('Set Date Context').first().json.prevMonthStart}}"},
+            {"name": "created[lte]", "value": "={{$('Set Date Context').first().json.prevMonthEnd}}"}
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "stripe-api-bearer",
+          "name": "Stripe API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000007",
+      "name": "Load Previous Month Snapshot",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [920, 600],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_MRR_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "MRR Snapshots"},
+        "options": {
+          "headerRow": 1
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000008",
+      "name": "Calculate MRR Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, 440],
+      "parameters": {
+        "jsCode": "const dateCtx = $('Set Date Context').first().json;\nconst activeData = $('Fetch All Active Subscriptions').first().json;\nconst canceledData = $('Fetch Canceled Subscriptions This Month').first().json;\nconst prevSnapshots = $('Load Previous Month Snapshot').all();\n\nconst activeSubs = activeData.data || [];\nconst canceledSubs = canceledData.data || [];\n\n// Helper: get monthly amount from subscription item\nconst getMonthlyAmount = (sub) => {\n  let total = 0;\n  const items = sub.items?.data || [];\n  items.forEach(item => {\n    const price = item.price || {};\n    const amount = (price.unit_amount || 0) / 100;\n    const qty = item.quantity || 1;\n    const interval = price.recurring?.interval || 'month';\n    const intervalCount = price.recurring?.interval_count || 1;\n    // Normalize to monthly\n    if (interval === 'year') total += (amount * qty) / (12 * intervalCount);\n    else if (interval === 'month') total += amount * qty / intervalCount;\n    else if (interval === 'week') total += amount * qty * (52 / 12);\n    else total += amount * qty;\n  });\n  return total;\n};\n\n// Current MRR\nconst currentMRR = activeSubs.reduce((sum, sub) => {\n  if (sub.status !== 'active') return sum;\n  return sum + getMonthlyAmount(sub);\n}, 0);\n\n// Previous MRR from snapshot\nconst prevMonthLabel = dateCtx.reportMonth;\nconst prevSnapshot = prevSnapshots.find(r => r.json['Month'] !== prevMonthLabel);\nconst prevMRR = prevSnapshot ? parseFloat(prevSnapshot.json['Total MRR'] || 0) : 0;\n\n// New MRR (subs created this month)\nconst prevMonthStartSec = dateCtx.prevMonthStart;\nconst prevMonthEndSec = dateCtx.prevMonthEnd;\nconst newSubs = activeSubs.filter(s => s.created >= prevMonthStartSec && s.created <= prevMonthEndSec);\nconst newMRR = newSubs.reduce((sum, s) => sum + getMonthlyAmount(s), 0);\n\n// Churned MRR\nconst churnedMRR = canceledSubs.reduce((sum, s) => sum + getMonthlyAmount(s), 0);\n\n// Expansion = Net New - New MRR\nconst expansionMRR = Math.max(0, (currentMRR - prevMRR) - newMRR + churnedMRR);\nconst netNewMRR = newMRR + expansionMRR - churnedMRR;\nconst mrrGrowthRate = prevMRR > 0 ? ((currentMRR - prevMRR) / prevMRR * 100) : 0;\nconst arr = currentMRR * 12;\nconst churnRate = prevMRR > 0 ? (churnedMRR / prevMRR * 100) : 0;\n\nreturn [{\n  json: {\n    reportMonth: dateCtx.reportMonth,\n    reportDate: dateCtx.reportDate,\n    currentMRR: currentMRR.toFixed(2),\n    prevMRR: prevMRR.toFixed(2),\n    newMRR: newMRR.toFixed(2),\n    expansionMRR: expansionMRR.toFixed(2),\n    churnedMRR: churnedMRR.toFixed(2),\n    netNewMRR: netNewMRR.toFixed(2),\n    arr: arr.toFixed(2),\n    mrrGrowthRate: mrrGrowthRate.toFixed(1),\n    churnRate: churnRate.toFixed(2),\n    activeSubscriptions: activeSubs.length,\n    newSubscriptions: newSubs.length,\n    canceledSubscriptions: canceledSubs.length\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000009",
+      "name": "Write MRR to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [1380, 380],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {"__rl": true, "mode": "id", "value": "YOUR_MRR_SHEET_ID"},
+        "sheetName": {"__rl": true, "mode": "name", "value": "MRR Snapshots"},
+        "dataMode": "defineBelow",
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Month": "={{$json.reportMonth}}",
+            "Report Date": "={{$json.reportDate}}",
+            "Total MRR": "={{$json.currentMRR}}",
+            "New MRR": "={{$json.newMRR}}",
+            "Expansion MRR": "={{$json.expansionMRR}}",
+            "Churned MRR": "={{$json.churnedMRR}}",
+            "Net New MRR": "={{$json.netNewMRR}}",
+            "ARR": "={{$json.arr}}",
+            "MRR Growth %": "={{$json.mrrGrowthRate}}",
+            "Churn Rate %": "={{$json.churnRate}}",
+            "Active Subs": "={{$json.activeSubscriptions}}",
+            "New Subs": "={{$json.newSubscriptions}}",
+            "Canceled Subs": "={{$json.canceledSubscriptions}}"
+          }
+        }
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-main",
+          "name": "Google Sheets OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "n4o5p6q7-0014-0014-0014-000000000010",
+      "name": "Post MRR Report to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [1600, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#finance-leadership",
+        "text": "=📊 *Monthly MRR Report — {{$json.reportMonth}}*\n\n💰 *Current MRR:* ${{Number($json.currentMRR).toLocaleString()}} | *ARR:* ${{Number($json.arr).toLocaleString()}}\n📈 *MRR Growth:* {{$json.mrrGrowthRate}}% MoM\n\n*MRR Breakdown:*\n🟢 New MRR: +${{Number($json.newMRR).toLocaleString()}}\n🔵 Expansion MRR: +${{Number($json.expansionMRR).toLocaleString()}}\n🔴 Churned MRR: -${{Number($json.churnedMRR).toLocaleString()}}\n⚡ Net New MRR: {{Number($json.netNewMRR) >= 0 ? '+' : ''}}${{Number($json.netNewMRR).toLocaleString()}}\n\n*Subscriptions:*\nActive: {{$json.activeSubscriptions}} | New: {{$json.newSubscriptions}} | Canceled: {{$json.canceledSubscriptions}}\nChurn Rate: {{$json.churnRate}}%\n\n<https://docs.google.com/spreadsheets/d/YOUR_MRR_SHEET_ID|View Full MRR Dashboard>",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Monthly MRR Cron": {
+      "main": [[{"node": "Set Date Context", "type": "main", "index": 0}]]
+    },
+    "Set Date Context": {
+      "main": [
+        [
+          {"node": "Fetch All Active Subscriptions", "type": "main", "index": 0},
+          {"node": "Fetch Canceled Subscriptions This Month", "type": "main", "index": 0},
+          {"node": "Load Previous Month Snapshot", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch All Active Subscriptions": {
+      "main": [[{"node": "Calculate MRR Metrics", "type": "main", "index": 0}]]
+    },
+    "Fetch Canceled Subscriptions This Month": {
+      "main": [[{"node": "Calculate MRR Metrics", "type": "main", "index": 0}]]
+    },
+    "Load Previous Month Snapshot": {
+      "main": [[{"node": "Calculate MRR Metrics", "type": "main", "index": 0}]]
+    },
+    "Calculate MRR Metrics": {
+      "main": [[{"node": "Write MRR to Google Sheets", "type": "main", "index": 0}]]
+    },
+    "Write MRR to Google Sheets": {
+      "main": [[{"node": "Post MRR Report to Slack", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["finance", "mrr", "stripe", "google-sheets", "slack", "saas-metrics"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-14-v1"
+}

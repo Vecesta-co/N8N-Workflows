@@ -1,0 +1,286 @@
+{
+  "name": "AI: Intelligent Document Processing & Knowledge Extraction Pipeline",
+  "nodes": [
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🧠 Intelligent Document Processing Pipeline\n\n**Purpose:** Monitors a Google Drive folder for new document uploads. Downloads PDFs/DOCX, extracts text, uses GPT-4 to extract structured data (entities, key facts, summaries, action items). Stores structured results in Airtable knowledge base. Sends digest to Notion and notifies via Slack.\n\n**Supported Formats:** PDF, DOCX, TXT, Google Docs\n\n**AI Tasks:** Entity extraction, summarization, classification, action item detection, sentiment analysis\n\n**Use Cases:** Contract review, research papers, meeting notes, RFP analysis"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000002",
+      "name": "Sticky Note - Extraction Schema",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📋 Extracted Data Schema\n\n```json\n{\n  \"title\": \"Document title\",\n  \"document_type\": \"contract|report|proposal|meeting_notes|other\",\n  \"summary\": \"2-3 sentence summary\",\n  \"key_entities\": [{\"name\": \"\", \"type\": \"person|org|date|amount\"}],\n  \"action_items\": [{\"task\": \"\", \"owner\": \"\", \"deadline\": \"\"}],\n  \"key_facts\": [\"fact1\", \"fact2\"],\n  \"sentiment\": \"positive|neutral|negative\",\n  \"risk_flags\": [\"flag1\"],\n  \"tags\": [\"tag1\"],\n  \"confidence\": 0-100\n}\n```\n\n**Chunking:** Documents > 3000 tokens are processed in overlapping 2500-token chunks, then merged."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000003",
+      "name": "Google Drive Watch Folder",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "triggerOn": "specificFolder",
+        "folderToWatch": {"__rl": true, "mode": "id", "value": "YOUR_DRIVE_FOLDER_ID"},
+        "event": "fileCreated",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive-main",
+          "name": "Google Drive OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000004",
+      "name": "Download Document",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [700, 380],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {"__rl": true, "mode": "id", "value": "={{$json.id}}"},
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive-main",
+          "name": "Google Drive OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000005",
+      "name": "Extract Text from Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.extracta.ai/api/v1/extract",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "Bearer YOUR_EXTRACTA_API_KEY"},
+            {"name": "Content-Type", "value": "application/json"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "body": "={\"content\": \"{{$binary.data.toString('base64')}}\", \"filename\": \"{{$('Google Drive Watch Folder').first().json.name}}\"}",
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "extracta-api",
+          "name": "Extracta API Key"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000006",
+      "name": "Chunk Long Documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "// Chunk documents that exceed token limits for GPT-4\nconst driveFile = $('Google Drive Watch Folder').first().json;\nconst extractResult = $input.first().json;\n\nconst rawText = extractResult.text || extractResult.content || '';\n\nif (!rawText || rawText.trim().length === 0) {\n  throw new Error(`No text could be extracted from: ${driveFile.name}`);\n}\n\n// Approximate token count (1 token ≈ 4 chars)\nconst approxTokens = Math.ceil(rawText.length / 4);\nconst MAX_CHUNK_TOKENS = 2500;\nconst MAX_CHUNK_CHARS = MAX_CHUNK_TOKENS * 4;\n\nlet chunks = [];\n\nif (approxTokens <= MAX_CHUNK_TOKENS) {\n  // Single chunk\n  chunks = [{ chunkIndex: 0, totalChunks: 1, text: rawText }];\n} else {\n  // Split with 200-char overlap for context continuity\n  const overlap = 200;\n  let start = 0;\n  let chunkIndex = 0;\n  \n  while (start < rawText.length) {\n    const end = Math.min(start + MAX_CHUNK_CHARS, rawText.length);\n    // Try to break at sentence boundary\n    let breakPoint = end;\n    if (end < rawText.length) {\n      const lastPeriod = rawText.lastIndexOf('.', end);\n      if (lastPeriod > start + MAX_CHUNK_CHARS * 0.7) breakPoint = lastPeriod + 1;\n    }\n    \n    chunks.push({\n      chunkIndex,\n      text: rawText.slice(start, breakPoint).trim(),\n      start,\n      end: breakPoint\n    });\n    \n    start = breakPoint - overlap;\n    chunkIndex++;\n    if (chunkIndex > 20) break; // Safety limit\n  }\n  \n  chunks = chunks.map(c => ({ ...c, totalChunks: chunkIndex }));\n}\n\nreturn chunks.map(chunk => ({\n  json: {\n    ...chunk,\n    fileId: driveFile.id,\n    fileName: driveFile.name,\n    mimeType: driveFile.mimeType,\n    fileSize: driveFile.size,\n    createdTime: driveFile.createdTime,\n    webViewLink: driveFile.webViewLink,\n    approxTokens\n  }\n}));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000007",
+      "name": "GPT-4 Extract Structured Data",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert document analyst. Extract structured information from documents. Return ONLY valid JSON matching the requested schema. Be thorough and precise."
+            },
+            {
+              "role": "user",
+              "content": "=Analyze this document chunk ({{$json.chunkIndex + 1}} of {{$json.totalChunks}}) from file '{{$json.fileName}}':\n\n---\n{{$json.text}}\n---\n\nExtract:\n{\"title\": \"string\", \"document_type\": \"contract|report|proposal|meeting_notes|email|invoice|other\", \"summary\": \"2-3 sentences\", \"key_entities\": [{\"name\": \"string\", \"type\": \"person|organization|date|amount|location|product\", \"value\": \"string\"}], \"action_items\": [{\"task\": \"string\", \"owner\": \"string or null\", \"deadline\": \"string or null\", \"priority\": \"high|medium|low\"}], \"key_facts\": [\"string\"], \"sentiment\": \"positive|neutral|negative\", \"risk_flags\": [\"string\"], \"tags\": [\"string\"], \"confidence\": 85}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.1, "maxTokens": 1500}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000008",
+      "name": "Merge Chunk Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 380],
+      "parameters": {
+        "jsCode": "// Merge multi-chunk extraction results into a single document record\nconst allChunks = $input.all();\n\nif (allChunks.length === 0) throw new Error('No chunks to merge');\n\nconst firstChunk = allChunks[0].json;\nconst parsed = allChunks.map(c => {\n  try {\n    const content = c.json.message?.content || c.json.choices?.[0]?.message?.content || '{}';\n    const match = content.match(/```json\\n?([\\s\\S]*?)\\n?```/) || content.match(/({[\\s\\S]*})/);\n    return JSON.parse(match ? (match[1] || match[0]) : content);\n  } catch(e) {\n    return { key_facts: [], action_items: [], key_entities: [], tags: [], risk_flags: [] };\n  }\n});\n\n// Use first chunk's title/type/summary (most likely to be accurate)\nconst primary = parsed[0];\n\n// Merge arrays from all chunks (deduplicate)\nconst mergeDedup = (arrays, key) => {\n  const seen = new Set();\n  return arrays.flatMap(a => a || []).filter(item => {\n    const k = typeof item === 'string' ? item : JSON.stringify(item);\n    if (seen.has(k)) return false;\n    seen.add(k);\n    return true;\n  });\n};\n\nconst merged = {\n  title: primary.title || firstChunk.fileName,\n  document_type: primary.document_type || 'other',\n  summary: parsed.map(p => p.summary || '').filter(Boolean).join(' ').slice(0, 500),\n  key_entities: mergeDedup(parsed.map(p => p.key_entities), 'name').slice(0, 20),\n  action_items: mergeDedup(parsed.map(p => p.action_items), 'task').slice(0, 15),\n  key_facts: mergeDedup(parsed.map(p => p.key_facts)).slice(0, 20),\n  sentiment: primary.sentiment || 'neutral',\n  risk_flags: mergeDedup(parsed.map(p => p.risk_flags)).slice(0, 10),\n  tags: mergeDedup(parsed.map(p => p.tags)).slice(0, 10),\n  confidence: Math.round(parsed.reduce((s, p) => s + (p.confidence || 50), 0) / parsed.length),\n  // File metadata\n  fileId: firstChunk.fileId,\n  fileName: firstChunk.fileName,\n  webViewLink: firstChunk.webViewLink,\n  mimeType: firstChunk.mimeType,\n  processedAt: new Date().toISOString(),\n  chunkCount: allChunks.length\n};\n\nreturn [{ json: merged }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000009",
+      "name": "Save to Airtable Knowledge Base",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1800, 300],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_AIRTABLE_BASE_ID"},
+        "table": {"__rl": true, "mode": "name", "value": "Document Knowledge Base"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Title", "fieldValue": "={{$json.title}}"},
+            {"fieldId": "Document Type", "fieldValue": "={{$json.document_type}}"},
+            {"fieldId": "Summary", "fieldValue": "={{$json.summary}}"},
+            {"fieldId": "Key Facts", "fieldValue": "={{$json.key_facts.join('\\n')}}"},
+            {"fieldId": "Action Items", "fieldValue": "={{JSON.stringify($json.action_items)}}"},
+            {"fieldId": "Risk Flags", "fieldValue": "={{$json.risk_flags.join(', ')}}"},
+            {"fieldId": "Tags", "fieldValue": "={{$json.tags}}"},
+            {"fieldId": "Sentiment", "fieldValue": "={{$json.sentiment}}"},
+            {"fieldId": "Confidence", "fieldValue": "={{$json.confidence}}"},
+            {"fieldId": "Source File", "fieldValue": "={{$json.webViewLink}}"},
+            {"fieldId": "File Name", "fieldValue": "={{$json.fileName}}"},
+            {"fieldId": "Processed At", "fieldValue": "={{$json.processedAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-main",
+          "name": "Airtable API Token"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000010",
+      "name": "Post to Notion Page",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [1800, 460],
+      "parameters": {
+        "resource": "block",
+        "operation": "append",
+        "blockId": "YOUR_NOTION_KNOWLEDGE_BASE_PAGE_ID",
+        "blockUi": {
+          "blockValues": [
+            {
+              "type": "heading_2",
+              "textContent": "={{$json.title}} ({{new Date($json.processedAt).toLocaleDateString()}})"
+            },
+            {
+              "type": "paragraph",
+              "textContent": "=📄 Type: {{$json.document_type}} | Sentiment: {{$json.sentiment}} | Confidence: {{$json.confidence}}%"
+            },
+            {
+              "type": "paragraph",
+              "textContent": "={{$json.summary}}"
+            }
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {
+          "id": "notion-main",
+          "name": "Notion API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "f6g7h8i9-0006-0006-0006-000000000011",
+      "name": "Slack Alert if Risk Flags",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2040, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#document-alerts",
+        "text": "=📄 *New Document Processed: {{$json.title}}*\n\n*Type:* {{$json.document_type}} | *Sentiment:* {{$json.sentiment}}\n*Confidence:* {{$json.confidence}}%\n\n*Summary:* {{$json.summary}}\n\n{{$json.risk_flags && $json.risk_flags.length > 0 ? '🚨 *Risk Flags:*\\n' + $json.risk_flags.map(f => '• ' + f).join('\\n') : '✅ No risk flags detected'}}\n\n{{$json.action_items && $json.action_items.length > 0 ? '📋 *Action Items: ' + $json.action_items.length + ' found*' : ''}}\n\n<{{$json.webViewLink}}|📎 View Source Document> | <https://airtable.com/YOUR_BASE_ID|🗂️ Knowledge Base>",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {
+          "id": "slack-main",
+          "name": "Slack Bot Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Google Drive Watch Folder": {
+      "main": [[{"node": "Download Document", "type": "main", "index": 0}]]
+    },
+    "Download Document": {
+      "main": [[{"node": "Extract Text from Document", "type": "main", "index": 0}]]
+    },
+    "Extract Text from Document": {
+      "main": [[{"node": "Chunk Long Documents", "type": "main", "index": 0}]]
+    },
+    "Chunk Long Documents": {
+      "main": [[{"node": "GPT-4 Extract Structured Data", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Extract Structured Data": {
+      "main": [[{"node": "Merge Chunk Results", "type": "main", "index": 0}]]
+    },
+    "Merge Chunk Results": {
+      "main": [
+        [
+          {"node": "Save to Airtable Knowledge Base", "type": "main", "index": 0},
+          {"node": "Post to Notion Page", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Save to Airtable Knowledge Base": {
+      "main": [[{"node": "Slack Alert if Risk Flags", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["ai", "document-processing", "google-drive", "airtable", "notion", "openai"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-06-v1"
+}

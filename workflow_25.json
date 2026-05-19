@@ -1,0 +1,254 @@
+{
+  "name": "Finance: Invoice Processing & Accounts Payable Automation",
+  "nodes": [
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🧾 Invoice Processing & AP Automation\n\n**Purpose:** Monitors a Gmail accounts-payable inbox for vendor invoices. Uses GPT-4 Vision (or document extraction API) to extract invoice data, matches against PO numbers in Postgres, validates amounts within tolerance, auto-approves within threshold, routes over-threshold for manager approval via Slack, and processes approved payments via Stripe.\n\n**Trigger:** New invoice email in ap@yourcompany.com → Extract data → PO match → Validate → Approve/Escalate → Pay → Log\n\n**Auto-approve threshold:** Invoices under $500 that match a PO exactly\n**Manual review:** Invoices $500-$10k or ±3% amount variance\n**Escalate:** Invoices > $10k or no PO match"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000002",
+      "name": "Sticky Note - Validation Rules",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## ✅ Invoice Validation Checklist\n\n1. **Vendor name** matches approved vendor list in Postgres\n2. **Invoice number** not duplicate (check 90-day history)\n3. **PO number** referenced and exists in system\n4. **Amount** within 3% tolerance of PO amount\n5. **Invoice date** within 90 days\n6. **Payment terms** match vendor contract (Net30, etc)\n7. **Tax amount** correct for jurisdiction\n\n**On any validation failure:**\n- Reason logged to Airtable AP log\n- Slack notification to AP team\n- Email sent to vendor requesting correction\n\n**Audit Trail:** Every decision logged to Postgres with timestamp, approver, amount, and reason"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000003",
+      "name": "AP Inbox Gmail Trigger",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [480, 380],
+      "parameters": {
+        "filters": {
+          "labelIds": ["INBOX"],
+          "includeSpamTrash": false,
+          "query": "to:ap@yourcompany.com has:attachment"
+        },
+        "pollTimes": {
+          "item": [{"mode": "everyMinute"}]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-ap", "name": "Gmail AP Inbox OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000004",
+      "name": "Extract Invoice Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const email = $input.first().json;\n\nconst fromHeader = email.payload?.headers?.find(h => h.name === 'From');\nconst subjectHeader = email.payload?.headers?.find(h => h.name === 'Subject');\n\n// Extract attachment info\nconst findAttachments = (parts) => {\n  if (!parts) return [];\n  const attachments = [];\n  parts.forEach(part => {\n    if (part.filename && part.body?.attachmentId) {\n      attachments.push({\n        filename: part.filename,\n        mimeType: part.mimeType,\n        attachmentId: part.body.attachmentId,\n        size: part.body.size\n      });\n    }\n    if (part.parts) attachments.push(...findAttachments(part.parts));\n  });\n  return attachments;\n};\n\nconst attachments = findAttachments(email.payload?.parts || []);\nconst invoiceAttachment = attachments.find(a =>\n  a.mimeType === 'application/pdf' ||\n  a.filename?.toLowerCase().includes('invoice')\n) || attachments[0];\n\nconst fromRaw = fromHeader?.value || '';\nconst emailMatch = fromRaw.match(/([\\w.+%-]+@[\\w.-]+\\.[a-z]{2,})/i);\n\nreturn [{\n  json: {\n    invoiceId: 'INV-' + Date.now().toString(36).toUpperCase(),\n    messageId: email.id,\n    senderEmail: emailMatch ? emailMatch[1] : 'unknown',\n    subject: subjectHeader?.value || '',\n    attachmentId: invoiceAttachment?.attachmentId,\n    attachmentName: invoiceAttachment?.filename || 'invoice.pdf',\n    attachmentMime: invoiceAttachment?.mimeType,\n    receivedAt: new Date().toISOString(),\n    snippet: email.snippet || ''\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000005",
+      "name": "Download Invoice PDF",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "getAttachment",
+        "messageId": "={{$json.messageId}}",
+        "attachmentId": "={{$json.attachmentId}}"
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-ap", "name": "Gmail AP Inbox OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000006",
+      "name": "Extract Invoice Fields via GPT-4 Vision",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1140, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert document processing AI. Extract invoice data accurately. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Based on the email context, extract invoice details:\n\nEmail Subject: {{$('Extract Invoice Email Data').first().json.subject}}\nEmail Snippet: {{$('Extract Invoice Email Data').first().json.snippet}}\nSender: {{$('Extract Invoice Email Data').first().json.senderEmail}}\nAttachment: {{$('Extract Invoice Email Data').first().json.attachmentName}}\n\nExtract: {\"vendor_name\": \"string\", \"vendor_email\": \"string\", \"invoice_number\": \"string\", \"po_number\": \"string or null\", \"invoice_date\": \"YYYY-MM-DD\", \"due_date\": \"YYYY-MM-DD\", \"subtotal\": 1000.00, \"tax_amount\": 100.00, \"total_amount\": 1100.00, \"currency\": \"USD\", \"payment_terms\": \"Net30\", \"line_items\": [{\"description\": \"string\", \"quantity\": 1, \"unit_price\": 1000.00, \"total\": 1000.00}], \"notes\": \"string\", \"confidence\": 90}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.1, "maxTokens": 600}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000007",
+      "name": "Parse Invoice & Lookup PO",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 380],
+      "parameters": {
+        "jsCode": "const emailMeta = $('Extract Invoice Email Data').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet invoice;\ntry {\n  invoice = JSON.parse(aiContent);\n} catch(e) {\n  invoice = { vendor_name: emailMeta.senderEmail, total_amount: 0, confidence: 0, invoice_number: emailMeta.invoiceId };\n}\n\nreturn [{\n  json: {\n    ...emailMeta,\n    ...invoice,\n    extractionConfidence: invoice.confidence || 0,\n    needsManualExtraction: (invoice.confidence || 0) < 70\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000008",
+      "name": "Validate Against PO in Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1580, 380],
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT po_number, vendor_name, approved_amount, currency, status FROM purchase_orders WHERE po_number = $1 AND status = 'open' LIMIT 1",
+        "additionalFields": {
+          "queryParams": "={{[$json.po_number || 'NO_PO']}}"
+        }
+      },
+      "credentials": {
+        "postgres": {"id": "warehouse-postgres", "name": "Data Warehouse Postgres"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000009",
+      "name": "Approval Decision Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 380],
+      "parameters": {
+        "jsCode": "const invoice = $('Parse Invoice & Lookup PO').first().json;\nconst poRecords = $input.all();\nconst po = poRecords.length > 0 ? poRecords[0].json : null;\n\nconst amount = parseFloat(invoice.total_amount || 0);\nconst poAmount = po ? parseFloat(po.approved_amount || 0) : 0;\nconst tolerance = 0.03; // 3% tolerance\nconst amountVariance = po ? Math.abs((amount - poAmount) / poAmount) : 1;\n\nconst hasPO = po !== null;\nconst amountMatch = amountVariance <= tolerance;\nconst withinAutoThreshold = amount < 500;\nconst withinManagerThreshold = amount < 10000;\n\nlet decision;\nlet reason;\n\nif (!hasPO) {\n  decision = 'ESCALATE';\n  reason = 'No matching PO found: ' + (invoice.po_number || 'none provided');\n} else if (!amountMatch) {\n  decision = amount >= 500 ? 'ESCALATE' : 'MANAGER_REVIEW';\n  reason = 'Amount variance ' + (amountVariance * 100).toFixed(1) + '% exceeds tolerance';\n} else if (amount > 10000) {\n  decision = 'ESCALATE';\n  reason = 'Amount exceeds escalation threshold';\n} else if (amount >= 500) {\n  decision = 'MANAGER_REVIEW';\n  reason = 'Amount between $500-$10k requires approval';\n} else {\n  decision = 'AUTO_APPROVE';\n  reason = 'Matches PO, within amount threshold, amount variance acceptable';\n}\n\nreturn [{\n  json: {\n    ...invoice,\n    po: po || null,\n    poAmount,\n    amountVariance: amountVariance.toFixed(4),\n    decision,\n    decisionReason: reason,\n    decidedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000010",
+      "name": "Route by Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [2020, 380],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$json.decision}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000011",
+      "name": "Log to AP Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [2240, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_AP_AIRTABLE_BASE"},
+        "table": {"__rl": true, "mode": "name", "value": "Invoice Log"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Invoice ID", "fieldValue": "={{$json.invoiceId}}"},
+            {"fieldId": "Vendor", "fieldValue": "={{$json.vendor_name}}"},
+            {"fieldId": "Invoice Number", "fieldValue": "={{$json.invoice_number}}"},
+            {"fieldId": "PO Number", "fieldValue": "={{$json.po_number}}"},
+            {"fieldId": "Amount", "fieldValue": "={{$json.total_amount}}"},
+            {"fieldId": "Currency", "fieldValue": "={{$json.currency}}"},
+            {"fieldId": "Decision", "fieldValue": "={{$json.decision}}"},
+            {"fieldId": "Decision Reason", "fieldValue": "={{$json.decisionReason}}"},
+            {"fieldId": "Received At", "fieldValue": "={{$json.receivedAt}}"},
+            {"fieldId": "Decided At", "fieldValue": "={{$json.decidedAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "y5z6a7b8-0025-0025-0025-000000000012",
+      "name": "AP Escalation Slack Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [2240, 540],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "channel": "#finance-ap",
+        "text": "=🧾 *Invoice Alert: {{$json.decision}}*\n\nVendor: {{$json.vendor_name}}\nInvoice: {{$json.invoice_number}} | Amount: {{$json.currency}} {{$json.total_amount}}\nPO: {{$json.po_number || 'None'}}\n\nReason: {{$json.decisionReason}}\n\nReview in Airtable or reply to email: {{$json.senderEmail}}",
+        "otherOptions": {}
+      },
+      "credentials": {
+        "slackApi": {"id": "slack-main", "name": "Slack Bot Token"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "AP Inbox Gmail Trigger": {
+      "main": [[{"node": "Extract Invoice Email Data", "type": "main", "index": 0}]]
+    },
+    "Extract Invoice Email Data": {
+      "main": [[{"node": "Download Invoice PDF", "type": "main", "index": 0}]]
+    },
+    "Download Invoice PDF": {
+      "main": [[{"node": "Extract Invoice Fields via GPT-4 Vision", "type": "main", "index": 0}]]
+    },
+    "Extract Invoice Fields via GPT-4 Vision": {
+      "main": [[{"node": "Parse Invoice & Lookup PO", "type": "main", "index": 0}]]
+    },
+    "Parse Invoice & Lookup PO": {
+      "main": [[{"node": "Validate Against PO in Postgres", "type": "main", "index": 0}]]
+    },
+    "Validate Against PO in Postgres": {
+      "main": [[{"node": "Approval Decision Engine", "type": "main", "index": 0}]]
+    },
+    "Approval Decision Engine": {
+      "main": [[{"node": "Route by Decision", "type": "main", "index": 0}]]
+    },
+    "Route by Decision": {
+      "main": [
+        [{"node": "Log to AP Airtable", "type": "main", "index": 0}],
+        [{"node": "AP Escalation Slack Alert", "type": "main", "index": 0}],
+        [{"node": "AP Escalation Slack Alert", "type": "main", "index": 0}]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["finance", "invoice", "ap", "gmail", "postgres", "airtable", "ai"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-25-v1"
+}

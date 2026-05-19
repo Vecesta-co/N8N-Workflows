@@ -1,0 +1,263 @@
+{
+  "name": "Content: AI Podcast Production & Distribution Workflow",
+  "nodes": [
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 🎙️ AI Podcast Production & Distribution\n\n**Purpose:** Triggered when a new podcast audio file is uploaded to Google Drive. Automatically transcribes audio via Whisper API, uses GPT-4 to generate: show notes, timestamps, SEO blog post, 5 social media posts, newsletter intro, and YouTube description. Publishes to Notion, posts summaries to Discord community, and emails subscribers.\n\n**Trigger:** Google Drive new file in /Podcast Recordings/ folder\n→ Transcription → AI content generation → Multi-channel publish\n\n**Output per episode:** Full transcript, show notes, blog post, social posts (5 platforms), newsletter blurb, YouTube metadata"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000002",
+      "name": "Sticky Note - Distribution Strategy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📡 Content Distribution Matrix\n\n| Platform | Content Type | Timing |\n|----------|-------------|--------|\n| Notion | Full episode hub page | Immediate |\n| Blog/Google Drive | SEO article | Immediate |\n| Discord | Community teaser | +1 hour |\n| Email | Newsletter snippet | +2 hours |\n| LinkedIn | Professional post | +4 hours |\n| Twitter | Thread | +6 hours |\n\n**SEO Optimization:**\nGPT-4 generates title variants optimized for podcast directories (Apple, Spotify) AND web search. Includes schema.org markup recommendations."
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000003",
+      "name": "New Podcast Upload Trigger",
+      "type": "n8n-nodes-base.googleDriveTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "triggerOn": "specificFolder",
+        "folderToWatch": {"__rl": true, "mode": "id", "value": "YOUR_PODCAST_RECORDINGS_FOLDER_ID"},
+        "event": "fileCreated",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {"id": "google-drive-main", "name": "Google Drive OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000004",
+      "name": "Validate Audio File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const file = $input.first().json;\n\n// Check if it's an audio file\nconst audioMimeTypes = ['audio/mpeg', 'audio/mp4', 'audio/wav', 'audio/ogg', 'audio/webm', 'video/mp4'];\nconst validExtensions = ['.mp3', '.mp4', '.wav', '.m4a', '.ogg'];\n\nconst isAudio = audioMimeTypes.includes(file.mimeType) ||\n  validExtensions.some(ext => file.name?.toLowerCase().endsWith(ext));\n\nif (!isAudio) {\n  throw new Error('File is not audio: ' + file.name + ' (' + file.mimeType + ')');\n}\n\n// Parse episode metadata from filename (e.g., \"EP042_John_Doe_AI_Future.mp3\")\nconst nameNoExt = file.name.replace(/\\.[^.]+$/, '');\nconst epMatch = nameNoExt.match(/EP(\\d+)/i);\nconst episodeNumber = epMatch ? parseInt(epMatch[1]) : null;\n\n// Guest name: everything after episode number\nconst guestPart = nameNoExt.replace(/EP\\d+_?/i, '').replace(/_/g, ' ');\n\nreturn [{\n  json: {\n    fileId: file.id,\n    fileName: file.name,\n    mimeType: file.mimeType,\n    fileSize: file.size,\n    webViewLink: file.webViewLink,\n    uploadedAt: new Date().toISOString(),\n    episodeNumber,\n    guestName: guestPart || 'Unknown Guest',\n    episodeId: 'EP' + String(episodeNumber || Date.now()).padStart(3, '0')\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000005",
+      "name": "Download Audio for Transcription",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "fileId": {"__rl": true, "mode": "id", "value": "={{$json.fileId}}"},
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {"id": "google-drive-main", "name": "Google Drive OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000006",
+      "name": "Transcribe via Whisper API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "Bearer YOUR_OPENAI_API_KEY"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "file", "value": "={{$binary.data}}", "parameterType": "formBinaryData", "inputDataFieldName": "data"},
+            {"name": "model", "value": "whisper-1"},
+            {"name": "response_format", "value": "verbose_json"},
+            {"name": "timestamp_granularities[]", "value": "segment"}
+          ]
+        },
+        "options": {"timeout": 300000}
+      },
+      "credentials": {
+        "httpHeaderAuth": {"id": "openai-api-key", "name": "OpenAI API Key Header"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000007",
+      "name": "Build Timestamps & Clean Transcript",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 380],
+      "parameters": {
+        "jsCode": "const fileData = $('Validate Audio File').first().json;\nconst whisperResult = $input.first().json;\n\nconst fullText = whisperResult.text || '';\nconst segments = whisperResult.segments || [];\n\n// Build timestamps every ~5 minutes\nconst timestamps = [];\nlet lastTimestamp = -300;\nsegments.forEach(seg => {\n  if (seg.start - lastTimestamp >= 300) {\n    const mins = Math.floor(seg.start / 60);\n    const secs = Math.floor(seg.start % 60);\n    timestamps.push({\n      time: mins + ':' + String(secs).padStart(2, '0'),\n      seconds: Math.floor(seg.start),\n      text: seg.text.slice(0, 100).trim()\n    });\n    lastTimestamp = seg.start;\n  }\n});\n\nconst timestampText = timestamps.map(t => t.time + ' — ' + t.text).join('\\n');\n\nreturn [{\n  json: {\n    ...fileData,\n    transcript: fullText.slice(0, 6000),\n    fullTranscriptLength: fullText.length,\n    timestamps: timestampText,\n    segmentCount: segments.length,\n    durationSeconds: whisperResult.duration || 0,\n    durationFormatted: Math.floor((whisperResult.duration || 0) / 60) + ' min'\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000008",
+      "name": "GPT-4 Generate All Episode Content",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1580, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert podcast producer, content marketer, and SEO specialist. Create all required content assets for a podcast episode. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Create all content assets for podcast episode {{$json.episodeId}} featuring {{$json.guestName}}:\n\nDuration: {{$json.durationFormatted}}\n\nTranscript (first 5000 chars):\n{{$json.transcript}}\n\nTimestamps:\n{{$json.timestamps}}\n\nGenerate: {\"episode_title\": \"compelling SEO title\", \"show_notes\": \"400 word show notes with key topics\", \"seo_blog_post\": \"800 word SEO article from episode content\", \"linkedin_post\": \"professional 200 word post\", \"twitter_thread\": [\"tweet1 hook\", \"tweet2\", \"tweet3\", \"tweet4 CTA\"], \"discord_announcement\": \"casual 100 word community post\", \"newsletter_intro\": \"150 word email intro\", \"youtube_description\": \"500 char YouTube desc with keywords\", \"keywords\": [\"kw1\", \"kw2\", \"kw3\"], \"episode_summary\": \"2 sentence summary\", \"key_quotes\": [\"quote1\", \"quote2\"]}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.6, "maxTokens": 3000}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000009",
+      "name": "Parse Content Assets",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 380],
+      "parameters": {
+        "jsCode": "const episodeData = $('Build Timestamps & Clean Transcript').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet content;\ntry {\n  content = JSON.parse(aiContent);\n} catch(e) {\n  const stripped = aiContent.replace(/^```json\\n?/, '').replace(/\\n?```$/, '');\n  try { content = JSON.parse(stripped); }\n  catch(e2) { content = { episode_title: episodeData.guestName + ' Episode', show_notes: 'Manual review required' }; }\n}\n\nreturn [{ json: { ...episodeData, ...content, generatedAt: new Date().toISOString() } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000010",
+      "name": "Save Episode to Notion Hub",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [2020, 260],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_PODCAST_DB_ID",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Title", "type": "title", "title": "={{$json.episode_title}}"},
+            {"key": "Episode", "type": "richText", "textContent": "={{$json.episodeId}}"},
+            {"key": "Guest", "type": "richText", "textContent": "={{$json.guestName}}"},
+            {"key": "Duration", "type": "richText", "textContent": "={{$json.durationFormatted}}"},
+            {"key": "Status", "type": "select", "selectValue": "Published"},
+            {"key": "Keywords", "type": "richText", "textContent": "={{($json.keywords || []).join(', ')}}"},
+            {"key": "Drive Link", "type": "url", "urlValue": "={{$json.webViewLink}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000011",
+      "name": "Post to Discord Community",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [2020, 420],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "webhookUri": "YOUR_DISCORD_PODCAST_WEBHOOK_URL",
+        "content": "=🎙️ **New Episode: {{$json.episode_title}}**\n\n{{$json.discord_announcement}}\n\n📝 Show Notes: {{$json.webViewLink}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "s9t0u1v2-0019-0019-0019-000000000012",
+      "name": "Save Blog Post to Google Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [2020, 560],
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "name": "={{$json.episodeId + '_blog_post.txt'}}",
+        "folderId": {"__rl": true, "mode": "id", "value": "YOUR_BLOG_POSTS_FOLDER_ID"},
+        "inputDataFieldName": "data",
+        "options": {}
+      },
+      "credentials": {
+        "googleDriveOAuth2Api": {"id": "google-drive-main", "name": "Google Drive OAuth2"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "New Podcast Upload Trigger": {
+      "main": [[{"node": "Validate Audio File", "type": "main", "index": 0}]]
+    },
+    "Validate Audio File": {
+      "main": [[{"node": "Download Audio for Transcription", "type": "main", "index": 0}]]
+    },
+    "Download Audio for Transcription": {
+      "main": [[{"node": "Transcribe via Whisper API", "type": "main", "index": 0}]]
+    },
+    "Transcribe via Whisper API": {
+      "main": [[{"node": "Build Timestamps & Clean Transcript", "type": "main", "index": 0}]]
+    },
+    "Build Timestamps & Clean Transcript": {
+      "main": [[{"node": "GPT-4 Generate All Episode Content", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Generate All Episode Content": {
+      "main": [[{"node": "Parse Content Assets", "type": "main", "index": 0}]]
+    },
+    "Parse Content Assets": {
+      "main": [
+        [
+          {"node": "Save Episode to Notion Hub", "type": "main", "index": 0},
+          {"node": "Post to Discord Community", "type": "main", "index": 0},
+          {"node": "Save Blog Post to Google Drive", "type": "main", "index": 0}
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["content", "podcast", "whisper", "ai", "notion", "discord", "google-drive"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-19-v1"
+}

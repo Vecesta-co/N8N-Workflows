@@ -1,0 +1,284 @@
+{
+  "name": "HR: 360-Degree Performance Review Automation",
+  "nodes": [
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📊 360-Degree Performance Review Automation\n\n**Purpose:** Orchestrates the full performance review cycle. Sends review request emails to all reviewers (self, manager, peers, direct reports) with Typeform links. Collects responses, uses GPT-4 to synthesize multi-source feedback into a structured performance narrative, generates suggested ratings, and compiles final report in Notion for manager review.\n\n**Trigger:** Manual or scheduled at start of review cycle (quarterly/annually)\n→ Send review forms → Collect responses (with deadline reminders) → AI synthesis → Notion report → Manager email\n\n**Privacy:** Individual reviewer responses are anonymized in synthesis"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000002",
+      "name": "Sticky Note - Review Structure",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 📝 Review Components\n\n**Self-Review (Employee):**\n- Achievements vs goals\n- Strengths demonstrated\n- Growth areas\n- Goals for next period\n\n**Manager Review:**\n- Performance vs expectations\n- Leadership/collaboration\n- Rating: Exceptional|Exceeds|Meets|Below|Unsatisfactory\n\n**Peer Reviews (3-5 peers):**\n- Collaboration quality\n- Technical skill observed\n- One strength, one growth area\n\n**Direct Report Reviews (if manager):**\n- Management effectiveness\n- Communication, clarity, support\n\n**AI Synthesis Outputs:**\n- Theme extraction across all inputs\n- Suggested overall rating with confidence\n- Draft development plan"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000003",
+      "name": "Review Cycle Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "start-review",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000004",
+      "name": "Parse Review Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const req = $input.first().json.body || $input.first().json;\n\nif (!req.employee_email) throw new Error('employee_email required');\n\nconst reviewId = 'REV-' + Date.now().toString(36).toUpperCase();\nconst dueDate = new Date(Date.now() + 7 * 86400000);\n\nreturn [{\n  json: {\n    reviewId,\n    employeeEmail: req.employee_email,\n    employeeName: req.employee_name || req.employee_email.split('@')[0],\n    employeeId: req.employee_id || reviewId,\n    managerId: req.manager_email,\n    peerEmails: (req.peer_emails || []).slice(0, 5),\n    directReportEmails: req.direct_report_emails || [],\n    reviewCycle: req.cycle || 'Q4-2024',\n    dueDate: dueDate.toISOString(),\n    dueDateFormatted: dueDate.toLocaleDateString('en-US', {weekday:'long', month:'long', day:'numeric'}),\n    selfReviewFormUrl: 'https://form.typeform.com/to/SELF_REVIEW_FORM_ID?review_id=' + reviewId,\n    managerFormUrl: 'https://form.typeform.com/to/MANAGER_FORM_ID?review_id=' + reviewId,\n    peerFormUrl: 'https://form.typeform.com/to/PEER_FORM_ID?review_id=' + reviewId,\n    startedAt: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000005",
+      "name": "Send Self-Review Form",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [920, 200],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.employeeEmail}}",
+        "subject": "=Your Performance Review is Open — {{$json.reviewCycle}}",
+        "message": "=<p>Hi {{$json.employeeName}},</p><p>Your {{$json.reviewCycle}} performance review has started. Please complete your self-assessment by <strong>{{$json.dueDateFormatted}}</strong>.</p><p><a href='{{$json.selfReviewFormUrl}}' style='background:#0066CC;color:#fff;padding:12px 24px;border-radius:4px;text-decoration:none;'>Complete Self Review</a></p><p>Review ID: {{$json.reviewId}}</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000006",
+      "name": "Send Manager Review Form",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [920, 380],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.managerId}}",
+        "subject": "=Action Required: Review {{$json.employeeName}} — {{$json.reviewCycle}}",
+        "message": "=<p>Hi,</p><p>Please complete your performance review for <strong>{{$json.employeeName}}</strong> by {{$json.dueDateFormatted}}.</p><p><a href='{{$json.managerFormUrl}}'>Complete Manager Review</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000007",
+      "name": "Send Peer Review Forms",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [920, 560],
+      "parameters": {
+        "jsCode": "// Expand peer list to individual emails for sending\nconst data = $input.first().json;\nreturn (data.peerEmails || []).map(email => ({\n  json: { ...data, peerEmail: email }\n}));"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000008",
+      "name": "Email Each Peer",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1140, 560],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.peerEmail}}",
+        "subject": "=Peer Review Request: {{$json.employeeName}} — {{$json.reviewCycle}}",
+        "message": "=<p>Hi,</p><p>You have been selected to provide peer feedback for <strong>{{$json.employeeName}}</strong>. Your input is anonymous and valued. Please complete by {{$json.dueDateFormatted}}.</p><p><a href='{{$json.peerFormUrl}}&reviewer={{$json.peerEmail}}'>Provide Peer Feedback</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {"id": "gmail-main", "name": "Gmail OAuth2"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000009",
+      "name": "Save Review Record to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_HR_AIRTABLE_BASE"},
+        "table": {"__rl": true, "mode": "name", "value": "Performance Reviews"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Review ID", "fieldValue": "={{$json.reviewId}}"},
+            {"fieldId": "Employee Email", "fieldValue": "={{$json.employeeEmail}}"},
+            {"fieldId": "Employee Name", "fieldValue": "={{$json.employeeName}}"},
+            {"fieldId": "Review Cycle", "fieldValue": "={{$json.reviewCycle}}"},
+            {"fieldId": "Status", "fieldValue": "Forms Sent"},
+            {"fieldId": "Due Date", "fieldValue": "={{$json.dueDate}}"},
+            {"fieldId": "Peer Count", "fieldValue": "={{$json.peerEmails.length}}"},
+            {"fieldId": "Started At", "fieldValue": "={{$json.startedAt}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000010",
+      "name": "Wait for Deadline",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1580, 380],
+      "parameters": {
+        "resume": "specificTime",
+        "dateTime": "={{$json.dueDate}}"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000011",
+      "name": "Fetch All Review Responses",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [1800, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "search",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_HR_AIRTABLE_BASE"},
+        "table": {"__rl": true, "mode": "name", "value": "Review Responses"},
+        "filterByFormula": "={{'{Review ID}=\\'' + $json.reviewId + '\\''}}",
+        "returnAll": true,
+        "options": {}
+      },
+      "credentials": {
+        "airtableTokenApi": {"id": "airtable-main", "name": "Airtable API Token"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000012",
+      "name": "GPT-4 Synthesize Review",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [2020, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert HR consultant and performance coach. Synthesize multi-source performance feedback into a balanced, constructive report. Anonymize peer feedback. Be fair and evidence-based. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Synthesize the performance review for {{$('Parse Review Request').first().json.employeeName}} ({{$('Parse Review Request').first().json.reviewCycle}}):\n\nResponses collected: {{$input.all().length}}\n\nFeedback data:\n{{JSON.stringify($input.all().map(r => r.json.fields || r.json).slice(0, 10))}}\n\nReturn: {\"overall_rating\": \"Meets Expectations\", \"rating_confidence\": 82, \"key_strengths\": [\"strength1\", \"strength2\", \"strength3\"], \"growth_areas\": [\"area1\", \"area2\"], \"behavioral_themes\": [\"theme1\"], \"executive_summary\": \"3 paragraph narrative\", \"development_goals\": [\"SMART goal 1\", \"SMART goal 2\"], \"manager_coaching_notes\": \"private notes for manager\", \"response_completeness\": 85}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.3, "maxTokens": 1500}
+      },
+      "credentials": {
+        "openAiApi": {"id": "openai-main", "name": "OpenAI Account"}
+      },
+      "notes": ""
+    },
+    {
+      "id": "a7b8c9d0-0027-0027-0027-000000000013",
+      "name": "Create Notion Review Report",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 2.2,
+      "position": [2240, 380],
+      "parameters": {
+        "resource": "databasePage",
+        "operation": "create",
+        "databaseId": "YOUR_NOTION_PERF_REVIEWS_DB",
+        "propertiesUi": {
+          "propertyValues": [
+            {"key": "Employee", "type": "title", "title": "={{$('Parse Review Request').first().json.employeeName}}"},
+            {"key": "Cycle", "type": "richText", "textContent": "={{$('Parse Review Request').first().json.reviewCycle}}"},
+            {"key": "Rating", "type": "select", "selectValue": "={{JSON.parse($input.first().json.message?.content || '{}').overall_rating || 'Meets Expectations'}}"},
+            {"key": "Status", "type": "select", "selectValue": "Manager Review Pending"},
+            {"key": "Review ID", "type": "richText", "textContent": "={{$('Parse Review Request').first().json.reviewId}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "notionApi": {"id": "notion-main", "name": "Notion API"}
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Review Cycle Webhook": {
+      "main": [[{"node": "Parse Review Request", "type": "main", "index": 0}]]
+    },
+    "Parse Review Request": {
+      "main": [
+        [
+          {"node": "Send Self-Review Form", "type": "main", "index": 0},
+          {"node": "Send Manager Review Form", "type": "main", "index": 0},
+          {"node": "Send Peer Review Forms", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Send Peer Review Forms": {
+      "main": [[{"node": "Email Each Peer", "type": "main", "index": 0}]]
+    },
+    "Send Manager Review Form": {
+      "main": [[{"node": "Save Review Record to Airtable", "type": "main", "index": 0}]]
+    },
+    "Save Review Record to Airtable": {
+      "main": [[{"node": "Wait for Deadline", "type": "main", "index": 0}]]
+    },
+    "Wait for Deadline": {
+      "main": [[{"node": "Fetch All Review Responses", "type": "main", "index": 0}]]
+    },
+    "Fetch All Review Responses": {
+      "main": [[{"node": "GPT-4 Synthesize Review", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Synthesize Review": {
+      "main": [[{"node": "Create Notion Review Report", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["hr", "performance-review", "ai", "gmail", "airtable", "notion"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-27-v1"
+}

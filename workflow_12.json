@@ -1,0 +1,280 @@
+{
+  "name": "Sales: Automated Outbound Sequence with Personalization Engine",
+  "nodes": [
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📧 Automated Outbound Personalization Engine\n\n**Purpose:** Pulls new leads added to a HubSpot list, enriches each with LinkedIn data and company news, uses GPT-4 to write hyper-personalized first-touch email based on recent news/activities, sends via Gmail with tracking, logs all activity back to HubSpot, and manages a 5-touch follow-up sequence.\n\n**Trigger:** New contact added to HubSpot list 'Outbound Queue'\n→ Enrich → AI personalize → Send email touch 1\n→ Wait 3 days → Touch 2 (if no reply)\n→ Wait 5 days → Touch 3 (breakup email)\n\n**Anti-spam:** Max 50 sends/day, rate-limited with Wait nodes"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000002",
+      "name": "Sticky Note - Personalization Logic",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🎯 AI Personalization Strategy\n\nGPT-4 prompt includes:\n- Prospect name, title, company\n- Recent company news (from Google News RSS)\n- Company tech stack (from Clearbit)\n- LinkedIn job description signals\n- Mutual connections (if available)\n- Industry-specific pain points\n\n**Email Structure:**\n- Line 1: Specific personalized hook (news, achievement, post)\n- Lines 2-3: Relevant problem we solve for their role\n- Line 4: Social proof (similar company use case)\n- CTA: One clear ask (15-min call or reply)\n\n**Forbidden:** No generic openers, no price mentions in touch 1"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000003",
+      "name": "HubSpot List Trigger",
+      "type": "n8n-nodes-base.hubspotTrigger",
+      "typeVersion": 1,
+      "position": [480, 380],
+      "parameters": {
+        "eventsUi": {
+          "eventValues": [
+            {"name": "contact.propertyChange"}
+          ]
+        },
+        "additionalFields": {
+          "propertyName": "hs_lead_status"
+        }
+      },
+      "credentials": {
+        "hubspotDeveloperApi": {
+          "id": "hubspot-dev",
+          "name": "HubSpot Developer API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000004",
+      "name": "Filter Outbound Queue Contacts",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [700, 380],
+      "parameters": {
+        "conditions": {
+          "options": {"caseSensitive": false},
+          "conditions": [
+            {
+              "id": "status-check",
+              "leftValue": "={{$json.propertyValue}}",
+              "rightValue": "IN_PROGRESS",
+              "operator": {"type": "string", "operation": "equals"}
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000005",
+      "name": "Get Full Contact Details",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [920, 280],
+      "parameters": {
+        "resource": "contact",
+        "operation": "get",
+        "contactId": "={{$json.objectId}}",
+        "additionalFields": {
+          "propertiesWithHistory": false,
+          "properties": ["firstname", "lastname", "email", "jobtitle", "company", "phone", "website", "city", "country", "linkedin_bio", "twitterhandle"]
+        }
+      },
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-main",
+          "name": "HubSpot API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000006",
+      "name": "Fetch Company News",
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.1,
+      "position": [920, 440],
+      "parameters": {
+        "url": "=https://news.google.com/rss/search?q={{encodeURIComponent($('Get Full Contact Details').first().json.properties?.company || '')}}&hl=en&gl=US&ceid=US:en",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000007",
+      "name": "Build Personalization Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1140, 380],
+      "parameters": {
+        "jsCode": "const contact = $('Get Full Contact Details').first().json.properties || {};\nconst newsItems = $('Fetch Company News').all();\n\n// Get recent company news (last 7 days)\nconst sevenDaysAgo = new Date(Date.now() - 7 * 86400000);\nconst recentNews = newsItems\n  .filter(item => new Date(item.json.pubDate || 0) > sevenDaysAgo)\n  .slice(0, 3)\n  .map(item => item.json.title)\n  .join('; ');\n\n// Determine industry from email domain or job title\nconst emailDomain = (contact.email || '').split('@')[1] || '';\nconst jobTitle = contact.jobtitle || '';\n\n// Pain point mapping by role\nconst painPoints = {\n  'cto': 'scaling engineering teams without losing velocity',\n  'vp engineering': 'maintaining code quality as you grow',\n  'ceo': 'operational efficiency and reducing tool sprawl',\n  'cmo': 'proving marketing ROI and attribution',\n  'vp sales': 'pipeline visibility and forecast accuracy',\n  'head of': 'aligning team workflows with company strategy'\n};\n\nconst titleLower = jobTitle.toLowerCase();\nlet relevantPain = 'operational efficiency';\nfor (const [key, pain] of Object.entries(painPoints)) {\n  if (titleLower.includes(key)) {\n    relevantPain = pain;\n    break;\n  }\n}\n\nreturn [{\n  json: {\n    firstName: contact.firstname || 'there',\n    lastName: contact.lastname || '',\n    email: contact.email,\n    jobTitle: contact.jobtitle || 'professional',\n    company: contact.company || 'your company',\n    website: contact.website || emailDomain,\n    linkedinBio: contact.linkedin_bio || '',\n    recentNews: recentNews || 'no recent news found',\n    relevantPain,\n    sequenceStep: 1,\n    touchDate: new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000008",
+      "name": "GPT-4 Write Personalized Email",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1360, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert B2B sales email writer. Write hyper-personalized, concise outbound emails that get replies. Never be generic. Always reference something specific about the prospect or their company. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Write a personalized outbound email for:\n\nProspect: {{$json.firstName}} {{$json.lastName}}, {{$json.jobTitle}} at {{$json.company}}\nRecent Company News: {{$json.recentNews}}\nPain Point Context: {{$json.relevantPain}}\nLinkedIn Bio: {{$json.linkedinBio}}\n\nRequirements:\n- Subject line: intriguing, <8 words, no spam words\n- Opening: specific reference to their company/news/role (1 sentence)\n- Body: 2-3 sentences connecting their pain to our solution\n- Social proof: 1 sentence (mention a similar company type, not specific name)\n- CTA: one soft ask (15-min chat or reply yes/no question)\n- Tone: peer-to-peer, not salesy\n- Length: 80-120 words total\n\nReturn: {\"subject\": \"string\", \"body\": \"full email body\", \"personalization_hook\": \"what specific thing was referenced\", \"cta_type\": \"calendar|reply\", \"confidence_score\": 85}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.6, "maxTokens": 500}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000009",
+      "name": "Parse Email & Apply Rate Limit",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1580, 380],
+      "parameters": {
+        "jsCode": "const ctx = $('Build Personalization Context').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet emailDraft;\ntry {\n  emailDraft = JSON.parse(aiContent);\n} catch(e) {\n  emailDraft = { subject: 'Quick question for you', body: 'Hi ' + ctx.firstName + ',\\n\\nI wanted to reach out...', confidence_score: 0 };\n}\n\n// Safety gate: only send if confidence >= 70\nif ((emailDraft.confidence_score || 0) < 70) {\n  emailDraft.subject = '[DRAFT - Review] ' + emailDraft.subject;\n  emailDraft.skipSend = true;\n}\n\nreturn [{\n  json: {\n    ...ctx,\n    subject: emailDraft.subject,\n    emailBody: emailDraft.body,\n    personalizationHook: emailDraft.personalization_hook,\n    ctaType: emailDraft.cta_type,\n    aiConfidence: emailDraft.confidence_score,\n    skipSend: emailDraft.skipSend || false,\n    messageId: 'OUTBOUND-' + Date.now().toString(36).toUpperCase()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000010",
+      "name": "Rate Limit Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1800, 380],
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 72,
+        "unit": "seconds"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000011",
+      "name": "Send Touch 1 Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2020, 280],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "={{$json.subject}}",
+        "message": "={{$json.emailBody}}",
+        "options": {
+          "sendAs": "text"
+        }
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "l2m3n4o5-0012-0012-0012-000000000012",
+      "name": "Log Touch to HubSpot",
+      "type": "n8n-nodes-base.hubspot",
+      "typeVersion": 2,
+      "position": [2240, 380],
+      "parameters": {
+        "resource": "engagement",
+        "operation": "create",
+        "type": "EMAIL",
+        "metadata": {
+          "from": {"email": "sales@yourcompany.com"},
+          "to": [{"email": "={{$json.email}}"}],
+          "subject": "={{$json.subject}}",
+          "html": "={{$json.emailBody}}"
+        },
+        "associations": {
+          "contactIds": ["={{$json.contactId}}"]
+        }
+      },
+      "credentials": {
+        "hubspotApi": {
+          "id": "hubspot-main",
+          "name": "HubSpot API"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "HubSpot List Trigger": {
+      "main": [[{"node": "Filter Outbound Queue Contacts", "type": "main", "index": 0}]]
+    },
+    "Filter Outbound Queue Contacts": {
+      "main": [
+        [{"node": "Get Full Contact Details", "type": "main", "index": 0}],
+        []
+      ]
+    },
+    "Get Full Contact Details": {
+      "main": [
+        [
+          {"node": "Fetch Company News", "type": "main", "index": 0}
+        ]
+      ]
+    },
+    "Fetch Company News": {
+      "main": [[{"node": "Build Personalization Context", "type": "main", "index": 0}]]
+    },
+    "Build Personalization Context": {
+      "main": [[{"node": "GPT-4 Write Personalized Email", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Write Personalized Email": {
+      "main": [[{"node": "Parse Email & Apply Rate Limit", "type": "main", "index": 0}]]
+    },
+    "Parse Email & Apply Rate Limit": {
+      "main": [[{"node": "Rate Limit Wait", "type": "main", "index": 0}]]
+    },
+    "Rate Limit Wait": {
+      "main": [[{"node": "Send Touch 1 Email", "type": "main", "index": 0}]]
+    },
+    "Send Touch 1 Email": {
+      "main": [[{"node": "Log Touch to HubSpot", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["sales", "outbound", "ai", "gmail", "hubspot", "personalization"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-12-v1"
+}

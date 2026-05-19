@@ -1,0 +1,308 @@
+{
+  "name": "HR: AI Resume Screener & Interview Scheduling Pipeline",
+  "nodes": [
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000001",
+      "name": "Sticky Note - Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 50],
+      "parameters": {
+        "content": "## 📄 AI Resume Screener & Interview Pipeline\n\n**Purpose:** Receives job applications via Typeform, downloads resume PDF from Google Drive, extracts text, uses GPT-4 to score against job requirements, auto-rejects poor fits with personalized emails, advances strong candidates to interview stage with automated Calendly scheduling links, and logs everything in Airtable ATS.\n\n**Trigger:** Typeform application submission → Resume extract → AI score → Route (reject/advance) → Interview scheduling → ATS update\n\n**Key Feature:** AI generates personalized rejection/advancement emails referencing specific strengths/gaps"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000002",
+      "name": "Sticky Note - Scoring Rubric",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [250, 240],
+      "parameters": {
+        "content": "## 🎯 Candidate Scoring Rubric (100 points)\n\n- **Skills match (30pts):** Required vs actual technical skills\n- **Experience level (25pts):** Years and seniority match\n- **Industry relevance (15pts):** Domain experience\n- **Education (10pts):** Degree requirements\n- **Achievements (20pts):** Quantified impact in resume\n\n**Thresholds:**\n- 80+: Advance to interview (strong fit)\n- 60-79: Hold / second review queue\n- 0-59: Auto-reject with personalized email\n\n**Override:** Any resume flagged by AI as exceptional can bypass threshold"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000003",
+      "name": "Typeform Application Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [480, 380],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "job-application",
+        "responseMode": "onReceived",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000004",
+      "name": "Parse Application Form",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [700, 380],
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body || $input.first().json;\nconst answers = body.form_response?.answers || [];\nconst definitions = body.form_response?.definition?.fields || [];\n\nconst fieldMap = {};\ndefinitions.forEach(f => { fieldMap[f.id] = f.title; });\n\nconst fields = {};\nanswers.forEach(answer => {\n  const label = fieldMap[answer.field?.id] || answer.field?.id;\n  if (answer.type === 'email') fields[label] = answer.email;\n  else if (answer.type === 'text') fields[label] = answer.text;\n  else if (answer.type === 'file_upload') fields[label] = answer.file_url;\n  else if (answer.type === 'choice') fields[label] = answer.choice?.label;\n  else if (answer.type === 'number') fields[label] = answer.number;\n});\n\nif (!fields['Email']) throw new Error('No email in application');\n\nreturn [{\n  json: {\n    applicationId: 'APP-' + Date.now().toString(36).toUpperCase(),\n    email: fields['Email'],\n    firstName: fields['First Name'] || fields['Name']?.split(' ')[0] || 'Applicant',\n    lastName: fields['Last Name'] || fields['Name']?.split(' ').slice(1).join(' ') || '',\n    fullName: fields['Name'] || (fields['First Name'] + ' ' + (fields['Last Name'] || '')).trim(),\n    jobTitle: fields['Position Applied For'] || fields['Role'] || 'Unknown',\n    linkedinUrl: fields['LinkedIn URL'] || null,\n    resumeUrl: fields['Resume Upload'] || fields['Resume'] || null,\n    yearsExperience: fields['Years of Experience'] || 0,\n    currentRole: fields['Current Job Title'] || fields['Current Role'] || '',\n    currentCompany: fields['Current Company'] || '',\n    coverLetter: fields['Cover Letter'] || '',\n    submittedAt: body.form_response?.submitted_at || new Date().toISOString()\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000005",
+      "name": "Download Resume PDF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [920, 380],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$json.resumeUrl}}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000006",
+      "name": "Extract Resume Text via API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1140, 380],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.affinda.com/v2/resumes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {"name": "Authorization", "value": "Bearer YOUR_AFFINDA_API_KEY"}
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {"name": "file", "value": "={{$binary.data}}"},
+            {"name": "wait", "value": "true"}
+          ]
+        },
+        "options": {"response": {"response": {"neverError": true}}}
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "affinda-api",
+          "name": "Affinda Resume API"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000007",
+      "name": "Prepare Resume Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1360, 380],
+      "parameters": {
+        "jsCode": "const application = $('Parse Application Form').first().json;\nconst affindaResult = $input.first().json;\n\n// Extract structured resume data from Affinda\nconst parsed = affindaResult.data || {};\nconst skills = (parsed.skills || []).map(s => s.name || s).slice(0, 20).join(', ');\nconst experience = (parsed.workExperience || []).map(exp =>\n  `${exp.jobTitle || ''} at ${exp.organization || ''} (${exp.dates?.rawText || ''})`\n).join('; ');\nconst education = (parsed.education || []).map(edu =>\n  `${edu.degree || ''} in ${edu.completionDate?.rawText || ''} from ${edu.organization || ''}`\n).join('; ');\n\nconst rawText = (parsed.rawText || '').slice(0, 3000) || `Name: ${application.fullName}\\nSkills: ${skills}\\nExperience: ${experience}`;\n\nreturn [{\n  json: {\n    ...application,\n    extractedSkills: skills,\n    extractedExperience: experience,\n    extractedEducation: education,\n    resumeText: rawText\n  }\n}];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000008",
+      "name": "GPT-4 Score Candidate",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.4,
+      "position": [1580, 380],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert technical recruiter and hiring manager. Score candidates objectively against job requirements. Return ONLY valid JSON."
+            },
+            {
+              "role": "user",
+              "content": "=Score this candidate for the {{$json.jobTitle}} role:\n\n**Job Requirements:** Senior-level B2B SaaS experience, 5+ years, strong technical background in product/engineering/sales (depending on role), proven results with quantified impact, startup or growth-stage experience preferred.\n\n**Candidate:**\nName: {{$json.fullName}}\nCurrent Role: {{$json.currentRole}} at {{$json.currentCompany}}\nYears Experience: {{$json.yearsExperience}}\nSkills: {{$json.extractedSkills}}\nExperience: {{$json.extractedExperience}}\nEducation: {{$json.extractedEducation}}\n\nResume Text:\n{{$json.resumeText}}\n\nReturn: {\"total_score\": 85, \"skills_score\": 28, \"experience_score\": 22, \"industry_score\": 12, \"education_score\": 8, \"achievements_score\": 15, \"decision\": \"advance|hold|reject\", \"key_strengths\": [\"strength1\", \"strength2\"], \"key_gaps\": [\"gap1\"], \"personalized_advance_email\": \"warm email advancing to interview\", \"personalized_reject_email\": \"empathetic rejection referencing specific gap\", \"interview_focus_areas\": [\"area1\", \"area2\"]}"
+            }
+          ]
+        },
+        "options": {"temperature": 0.2, "maxTokens": 800}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-main",
+          "name": "OpenAI Account"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000009",
+      "name": "Parse Score & Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1800, 380],
+      "parameters": {
+        "jsCode": "const candidate = $('Prepare Resume Context').first().json;\nconst aiContent = $input.first().json.message?.content || '{}';\n\nlet scoring;\ntry {\n  scoring = JSON.parse(aiContent);\n} catch(e) {\n  scoring = { total_score: 0, decision: 'hold', key_strengths: [], key_gaps: ['Could not parse resume'] };\n}\n\n// Override threshold logic\nif (scoring.total_score >= 80) scoring.decision = 'advance';\nelse if (scoring.total_score >= 60) scoring.decision = 'hold';\nelse scoring.decision = 'reject';\n\nreturn [{ json: { ...candidate, ...scoring } }];"
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000010",
+      "name": "Route by Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [2020, 380],
+      "parameters": {
+        "mode": "expression",
+        "output": "={{$json.decision}}",
+        "options": {}
+      },
+      "credentials": {},
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000011",
+      "name": "Send Interview Advance Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2240, 220],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=Next Steps: {{$json.jobTitle}} Application",
+        "message": "=<p>{{$json.personalized_advance_email}}</p><p>Please book your interview time here: <a href='https://calendly.com/your-company/interview'>Schedule Interview</a></p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000012",
+      "name": "Send Rejection Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [2240, 540],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "toList": "={{$json.email}}",
+        "subject": "=Your Application for {{$json.jobTitle}}",
+        "message": "=<p>{{$json.personalized_reject_email}}</p>",
+        "options": {"sendAs": "HTML"}
+      },
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "gmail-main",
+          "name": "Gmail OAuth2"
+        }
+      },
+      "notes": ""
+    },
+    {
+      "id": "p6q7r8s9-0016-0016-0016-000000000013",
+      "name": "Save to Airtable ATS",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [2460, 380],
+      "parameters": {
+        "resource": "record",
+        "operation": "create",
+        "base": {"__rl": true, "mode": "id", "value": "YOUR_AIRTABLE_ATS_BASE_ID"},
+        "table": {"__rl": true, "mode": "name", "value": "Applications"},
+        "fieldsUi": {
+          "fieldValues": [
+            {"fieldId": "Application ID", "fieldValue": "={{$json.applicationId}}"},
+            {"fieldId": "Name", "fieldValue": "={{$json.fullName}}"},
+            {"fieldId": "Email", "fieldValue": "={{$json.email}}"},
+            {"fieldId": "Position", "fieldValue": "={{$json.jobTitle}}"},
+            {"fieldId": "Score", "fieldValue": "={{$json.total_score}}"},
+            {"fieldId": "Decision", "fieldValue": "={{$json.decision}}"},
+            {"fieldId": "Key Strengths", "fieldValue": "={{$json.key_strengths?.join(', ')}}"},
+            {"fieldId": "Key Gaps", "fieldValue": "={{$json.key_gaps?.join(', ')}}"},
+            {"fieldId": "Skills", "fieldValue": "={{$json.extractedSkills}}"},
+            {"fieldId": "Applied At", "fieldValue": "={{$json.submittedAt}}"},
+            {"fieldId": "LinkedIn", "fieldValue": "={{$json.linkedinUrl}}"}
+          ]
+        }
+      },
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-main",
+          "name": "Airtable API Token"
+        }
+      },
+      "notes": ""
+    }
+  ],
+  "connections": {
+    "Typeform Application Webhook": {
+      "main": [[{"node": "Parse Application Form", "type": "main", "index": 0}]]
+    },
+    "Parse Application Form": {
+      "main": [[{"node": "Download Resume PDF", "type": "main", "index": 0}]]
+    },
+    "Download Resume PDF": {
+      "main": [[{"node": "Extract Resume Text via API", "type": "main", "index": 0}]]
+    },
+    "Extract Resume Text via API": {
+      "main": [[{"node": "Prepare Resume Context", "type": "main", "index": 0}]]
+    },
+    "Prepare Resume Context": {
+      "main": [[{"node": "GPT-4 Score Candidate", "type": "main", "index": 0}]]
+    },
+    "GPT-4 Score Candidate": {
+      "main": [[{"node": "Parse Score & Route", "type": "main", "index": 0}]]
+    },
+    "Parse Score & Route": {
+      "main": [[{"node": "Route by Decision", "type": "main", "index": 0}]]
+    },
+    "Route by Decision": {
+      "main": [
+        [{"node": "Send Interview Advance Email", "type": "main", "index": 0}],
+        [{"node": "Save to Airtable ATS", "type": "main", "index": 0}],
+        [{"node": "Send Rejection Email", "type": "main", "index": 0}]
+      ]
+    },
+    "Send Interview Advance Email": {
+      "main": [[{"node": "Save to Airtable ATS", "type": "main", "index": 0}]]
+    },
+    "Send Rejection Email": {
+      "main": [[{"node": "Save to Airtable ATS", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": ["hr", "recruiting", "ai", "typeform", "gmail", "airtable"],
+  "triggerCount": 1,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "workflow-16-v1"
+}
